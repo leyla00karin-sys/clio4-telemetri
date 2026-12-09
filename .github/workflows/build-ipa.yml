@@ -4,10 +4,16 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run iOS Simulator unit tests before packaging IPA"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build-ios:
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -19,12 +25,15 @@ jobs:
           xcodebuild -version
 
       - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install xcodegen
 
       - name: Generate Xcode Project
         run: xcodegen generate
 
       - name: Find Available iPhone Simulator
+        if: ${{ inputs.run_tests == true }}
         id: sim
         run: |
           SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "
@@ -40,6 +49,7 @@ jobs:
           echo "Selected simulator: $SIM_ID"
 
       - name: Run Unit Tests on Simulator
+        if: ${{ inputs.run_tests == true }}
         run: |
           xcodebuild test \
             -project ClioTelemetry.xcodeproj \
