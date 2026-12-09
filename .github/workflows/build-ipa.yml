@@ -78,6 +78,11 @@ jobs:
             echo "Build failed: $APP_PATH not found"
             exit 1
           fi
+          if [ ! -f "$APP_PATH/Assets.car" ]; then
+            echo "Build failed: $APP_PATH/Assets.car not found (AppIcon missing)"
+            exit 1
+          fi
+          ls -la "$APP_PATH" | grep -iE "Assets\.car|AppIcon" || true
           cp -R "$APP_PATH" build/Payload/
           cd build
           zip -qry ClioTelemetry.ipa Payload

@@ -225,9 +225,15 @@ def main() -> int:
             sig = f.read(8)
             if sig != b"\x89PNG\r\n\x1a\n":
                 errors.append("AppIcon-1024.png geçerli PNG başlığına sahip değil.")
-            ihdr_len, ihdr_tag, w, h = struct.unpack(">I4sII", f.read(16))
+            ihdr_len, ihdr_tag, w, h, bit_depth, color_type = struct.unpack(">I4sIIBB", f.read(18))
             if ihdr_tag != b"IHDR" or (w, h) != (1024, 1024):
                 errors.append(f"AppIcon-1024.png boyutu 1024x1024 değil: {w}x{h}")
+            if color_type != 2:
+                errors.append(f"AppIcon-1024.png opaque RGB (color_type=2) değil: {color_type}")
+
+    proj_yml = open(os.path.join(ROOT, "project.yml"), encoding="utf-8").read()
+    if "    resources:" in proj_yml or "      - path: Resources/Assets.xcassets" not in proj_yml:
+        errors.append("project.yml içinde Resources/Assets.xcassets sources: altında olmalı (resources: olmamalı).")
 
     for cfg in ("project.yml", os.path.join(".github", "workflows", "build-ipa.yml")):
         p = os.path.join(ROOT, cfg)
