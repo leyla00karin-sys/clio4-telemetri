@@ -1,0 +1,476 @@
+import Foundation
+
+enum DemoScenario: String, CaseIterable, Identifiable {
+    case normalDriving = "Normal Sürüş (K9K 628)"
+    case dpfRegen = "Aktif DPF Rejenerasyonu"
+    case parkingAndBattery = "Geri Park & Akü/EMM"
+    case warningDemo = "Uyarı & Ekspertiz Testi"
+
+    var id: String { rawValue }
+
+    var subtitleTR: String {
+        switch self {
+        case .normalDriving: return "Şehir içi / otoyol dinamik devir, turbo ve G-kuvveti"
+        case .dpfRegen: return "610°C egzoz, düşen kurum, çalışan fan ve rejen uyarısı"
+        case .parkingAndBattery: return "Geri vites park radarı + alternatör şarj/deşarj döngüsü"
+        case .warningDemo: return "Düşük lastik, ZFC dengesizliği, zayıf akü ve 2 örnek DTC"
+        }
+    }
+}
+
+/// Gerçekçi 2018 Clio IV K9K 628 ELM327/UDS simülatörü — her PID için gerçek hex ve multi-frame yanıt üretir
+final class SimulatedELM327Transport: OBDTransport {
+    var transportName: String { "Demo Simülatör (K9K 628)" }
+    private(set) var isConnected: Bool = true
+
+    var scenario: DemoScenario = .normalDriving
+    private var currentHeader: String = "7E0"
+    private let startTime = Date()
+    private var sootMassInRegen: Double = 21.4
+
+    func disconnect() async {
+        isConnected = false
+    }
+
+    func sendCommand(_ command: String, timeout: TimeInterval) async throws -> String {
+        guard isConnected else { throw TransportError.notConnected }
+        let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+
+        // Gerçekçi kısa gecikme (demo hızlı ve akıcı olsun)
+        try? await Task.sleep(nanoseconds: 8_000_000)
+
+        if cmd == "ATZ" {
+            return "ELM327 v2.3 (Vgate iCar Pro 2S Sim)\r>"
+        }
+        if cmd.hasPrefix("ATSH") {
+            currentHeader = String(cmd.dropFirst(4))
+            return "OK\r>"
+        }
+        if cmd.hasPrefix("AT") {
+            return "OK\r>"
+        }
+
+        if cmd == "1902FF" {
+            return simulatedUDSDTCResponse(for: currentHeader) + "\r>"
+        }
+        if cmd == "03" {
+            if scenario == .warningDemo && currentHeader == "7E0" {
+                return "43012002\r>"
+            }
+            return "4300\r>"
+        }
+        if cmd == "07" {
+            return "4700\r>"
+        }
+
+        guard let response = buildUDSResponse(header: currentHeader, pid: cmd) else {
+            return "NO DATA\r>"
+        }
+        return response + "\r>"
+    }
+
+    // MARK: - Live Physics State
+
+    private func elapsed() -> Double {
+        Date().timeIntervalSince(startTime)
+    }
+
+    private func buildUDSResponse(header: String, pid: String) -> String? {
+        let t = elapsed()
+
+        // Dinamik sürüş fiziği
+        let speed: Double
+        let gear: Int
+        let rpm: Double
+        let pedal: Double
+        let boostAbs: Double
+        let boostTarget: Double
+        let rail: Double
+        let railTarget: Double
+        let coolant: Double
+        let oil: Double
+        let dpfTemp: Double
+        let dpfSoot: Double
+        let dpfDiff: Double
+        let regenAuth: UInt8
+        let noxMode: UInt8
+        let soxMode: UInt8
+        let fanPct: Double
+        let fan1: UInt8
+        let fan2: UInt8
+        let reverseSw: UInt8
+
+        switch scenario {
+        case .normalDriving:
+            let wave = sin(t * 0.25)
+            speed = max(0, 58 + wave * 38 + sin(t * 0.7) * 6)
+            gear = speed < 5 ? 0 : (speed < 25 ? 1 : (speed < 45 ? 2 : (speed < 68 ? 3 : (speed < 92 ? 4 : 5))))
+            let gearRatio = [0.0, 95.0, 56.0, 38.0, 29.0, 23.0][gear]
+            rpm = gear == 0 ? 780 + sin(t * 2.0) * 15 : min(4100, max(1150, speed * gearRatio))
+            pedal = max(0, min(92, 24 + cos(t * 0.25) * 28 + sin(t * 0.9) * 10))
+            boostTarget = 1015 + pedal * 13.5
+            boostAbs = boostTarget + sin(t * 1.4) * 32
+            railTarget = 320 + (rpm / 4000.0) * 950 + pedal * 4.5
+            rail = railTarget + sin(t * 2.5) * 14
+            coolant = 87.4 + sin(t * 0.08) * 1.6
+            oil = 94.2 + sin(t * 0.06) * 2.1
+            dpfTemp = 285 + pedal * 1.9 + sin(t * 0.3) * 12
+            dpfSoot = 12.6 + t * 0.002
+            dpfDiff = 18 + (rpm / 4000.0) * 55
+            regenAuth = 0
+            noxMode = (Int(t) % 45 < 5) ? 1 : 0
+            soxMode = 0
+            fanPct = 18
+            fan1 = 0
+            fan2 = 0
+            reverseSw = 0
+
+        case .dpfRegen:
+            speed = 86 + sin(t * 0.2) * 8
+            gear = 5
+            rpm = speed * 23.2
+            pedal = 32 + sin(t * 0.4) * 8
+            boostTarget = 1540 + sin(t * 0.4) * 90
+            boostAbs = boostTarget - 18
+            railTarget = 980
+            rail = 975 + sin(t * 2) * 12
+            coolant = 91.5 + sin(t * 0.15) * 1.2
+            oil = 101.8 + sin(t * 0.1) * 1.4
+            dpfTemp = 612 + sin(t * 0.6) * 22
+            sootMassInRegen = max(2.1, 21.4 - t * 0.08)
+            dpfSoot = sootMassInRegen
+            dpfDiff = 42 + sin(t * 0.5) * 8
+            regenAuth = 1
+            noxMode = 0
+            soxMode = 1
+            fanPct = 82
+            fan1 = 1
+            fan2 = 1
+            reverseSw = 0
+
+        case .parkingAndBattery:
+            speed = 4.2 + abs(sin(t * 0.5)) * 2.5
+            gear = -1
+            rpm = 920 + abs(sin(t * 0.6)) * 220
+            pedal = 8
+            boostTarget = 1030
+            boostAbs = 1028
+            railTarget = 350
+            rail = 352
+            coolant = 76.0
+            oil = 79.5
+            dpfTemp = 195
+            dpfSoot = 8.4
+            dpfDiff = 11
+            regenAuth = 0
+            noxMode = 0
+            soxMode = 0
+            fanPct = 0
+            fan1 = 0
+            fan2 = 0
+            reverseSw = 1
+
+        case .warningDemo:
+            speed = 42 + sin(t * 0.3) * 15
+            gear = 3
+            rpm = 1780 + sin(t * 0.3) * 260
+            pedal = 28
+            boostTarget = 1390
+            boostAbs = 1210 // hafif turbo eksik basınç uyarısı için
+            railTarget = 720
+            rail = 710
+            coolant = 98.5
+            oil = 108.0
+            dpfTemp = 340
+            dpfSoot = 27.8
+            dpfDiff = 94
+            regenAuth = 0
+            noxMode = 0
+            soxMode = 0
+            fanPct = 74
+            fan1 = 1
+            fan2 = 0
+            reverseSw = 0
+        }
+
+        // MARK: - Header + PID Encoding
+
+        switch (header, pid) {
+        // ECM 7E0 Core + Bonus + Pack2 + Pack3
+        case ("7E0", "222002"): return encode22(pid, u16(rpm * 4.0))
+        case ("7E0", "222003"): return encode22(pid, u16(speed / 0.01))
+        case ("7E0", "222001"): return encode22(pid, u16((coolant + 273.0) / 0.1))
+        case ("7E0", "222007"): return encode22(pid, u16((oil * 10.0) + 2730.0))
+        case ("7E0", "222401"): return encode22(pid, u16(boostAbs))
+        case ("7E0", "222402"): return encode22(pid, u16(boostTarget))
+        case ("7E0", "222009"): return encode22(pid, u16(1013))
+        case ("7E0", "22240D"): return encode22(pid, u16((32.5 + sin(t * 0.2) * 3.0 + 273.0) / 0.1))
+        case ("7E0", "222801"): return encode22(pid, u16(rail))
+        case ("7E0", "222802"): return encode22(pid, u16(railTarget))
+        case ("7E0", "22242C"): return encode22(pid, u16(dpfSoot * 100.0))
+        case ("7E0", "22242E"): return encode22(pid, u16(max(1.5, dpfSoot * 0.85) * 100.0))
+        case ("7E0", "222442"): return encode22(pid, u16((dpfTemp * 10.0) + 2730.0))
+        case ("7E0", "222443"): return encode22(pid, u16(dpfDiff + 32768.0))
+        case ("7E0", "22F404"): return encode22(pid, [u8((pedal * 0.75 + 15.0) / 0.392157)])
+        case ("7E0", "22F449"): return encode22(pid, [u8(pedal * 2.55)])
+        case ("7E0", "22F410"): return encode22(pid, u16((12.0 + (rpm / 4000.0) * 58.0) * 100.0))
+        case ("7E0", "22F42C"): return encode22(pid, [u8((pedal > 55 ? 0 : 28) / 0.392157)])
+        case ("7E0", "22F431"): return encode22(pid, u16(scenario == .warningDemo ? 340 : 12450))
+        case ("7E0", "22208E"): return encode22(pid, [UInt8(clamping: gear + 5)])
+        case ("7E0", "22F45E"):
+            let lph = (regenAuth == 1 ? 7.8 : 0.65) + (pedal / 100.0) * 9.5 + (speed / 120.0) * 2.4
+            return encode22(pid, u16(lph / 0.05))
+        case ("7E0", "22340B"):
+            let owe = scenario == .warningDemo ? 5.8 : 1.9
+            return encode22(pid, [0x00, u8(owe / 0.1)])
+        case ("7E0", "222035"): return encode22(pid, [speed > 70 ? 90 : 0])
+        case ("7E0", "2225C6"): return encode22(pid, u16((35.0 + pedal * 0.55) / 0.0488))
+        case ("7E0", "2221E4"): return encode22(pid, u16(2.45 / 0.001))
+        case ("7E0", "2221F3"): return encode22(pid, u16(384))
+        case ("7E0", "222132"): return encode22(pid, u16(18))
+        case ("7E0", "222124"): return encode22(pid, [regenAuth])
+        case ("7E0", "222121"): return encode22(pid, [noxMode])
+        case ("7E0", "222128"): return encode22(pid, [soxMode])
+        case ("7E0", "222052"): return encode22(pid, [coolant < 45 ? 180 : 0])
+        case ("7E0", "2228E8"): return encode22(pid, u16((26.0 + 273.0) / 0.1))
+        case ("7E0", "22FE4C"): return encode22(pid, signed16((scenario == .warningDemo ? -24.0 : -4.4) / 0.4))
+        case ("7E0", "22FE4D"): return encode22(pid, signed16((scenario == .warningDemo ? -18.0 : 3.2) / 0.4))
+        case ("7E0", "22FE4E"): return encode22(pid, signed16((scenario == .warningDemo ? 68.4 : -1.6) / 0.4))
+        case ("7E0", "22FE4F"): return encode22(pid, signed16((scenario == .warningDemo ? -26.4 : 2.8) / 0.4))
+        case ("7E0", "222191"): return encode22(pid, u16(coolant < 60 ? 60 : 0))
+        case ("7E0", "22218D"): return encode22(pid, [coolant < 60 ? 2 : 0])
+        case ("7E0", "2225BD"): return encode22(pid, [UInt8(clamping: Int(round(50 + sin(t * 0.18) * 5)))])
+        case ("7E0", "222927"): return encode22(pid, [u8(fanPct / 0.392157)])
+        case ("7E0", "222018"): return encode22(pid, [fan1])
+        case ("7E0", "222019"): return encode22(pid, [fan2])
+        case ("7E0", "222935"): return encode22(pid, [u8(65.0 / 0.392157)])
+        case ("7E0", "22209F"): return encode22(pid, u16(82400 / 16))
+        case ("7E0", "22F44E"): return encode22(pid, u16(scenario == .warningDemo ? 480 : 18500))
+        case ("7E0", "22255A"):
+            // 10 DPF aralığı (A..T = 20 byte -> multi-frame)
+            let intervals = [480, 515, 442, 498, 530, 465, 410, 505, 472, 490]
+            var bytes: [UInt8] = []
+            for km in intervals {
+                bytes.append(contentsOf: u16(Double(km)))
+            }
+            return encodeMultiFrame(prefix: "62255A", payload: bytes)
+
+        // Cluster 743
+        case ("743", "222203"): return encode22(pid, u16(31.4 * 100))
+        case ("743", "222202"): return encode22(pid, u16(31.6 * 100))
+        case ("743", "222201"): return encode22(pid, u16((31.5 + sin(t * 0.9) * 0.6) * 100))
+        case ("743", "222005"): return encode22(pid, u16(142))
+        case ("743", "222102"): return encode22(pid, u16(18.4 / 0.05))
+        case ("743", "222101"): return encode22(pid, u16(342))
+        case ("743", "222104"): return encode22(pid, u24(415 * 60))
+        case ("743", "22200C"): return encode22(pid, [0x00, 0x00, 0x00, UInt8(clamping: 19 + 40)])
+        case ("743", "222006"): return encode22(pid, u16(14.28 * 1000))
+        case ("743", "222001"): return encode22(pid, [speed < 1 ? 1 : 0])
+        case ("743", "220207"): return encode22(pid, u24(124850))
+        case ("743", "222604"):
+            let km = scenario == .warningDemo ? 131240.0 : 124848.5
+            return encode22(pid, u32(km * 100))
+
+        // BCM 745
+        case ("745", "228010"): return encode22(pid, u16((scenario == .warningDemo ? 1.85 : 2.30) / 0.0075))
+        case ("745", "228017"): return encode22(pid, u16(2.32 / 0.0075))
+        case ("745", "228024"): return encode22(pid, u16(2.15 / 0.0075))
+        case ("745", "228031"): return encode22(pid, u16(2.18 / 0.0075))
+        case ("745", "228011"): return encode22(pid, [u8(28 + 30)])
+        case ("745", "228018"): return encode22(pid, [u8(29 + 30)])
+        case ("745", "228025"): return encode22(pid, [u8(25 + 30)])
+        case ("745", "228032"): return encode22(pid, [u8(25 + 30)])
+        case ("745", "228000"): return encode22(pid, u16(14.32 * 100))
+        case ("745", "224039"): return encode22(pid, [u8(24 + 40)])
+        case ("745", "228009"): return encode22(pid, [scenario == .warningDemo ? 1 : 0])
+        case ("745", "2134"):
+            return encodeMultiFrame(prefix: "6134", payload: u16(4820) + u16(615) + [0, 0, 0, 0])
+
+        // EMM 74D
+        case ("74D", "228050"): return encode22(pid, [u8(((scenario == .warningDemo ? 74.0 : 88.5) - 69.0) / 0.5)])
+        case ("74D", "228049"):
+            let v = scenario == .warningDemo ? 13.45 : (scenario == .parkingAndBattery ? 13.8 + sin(t * 0.5) * 0.6 : 14.36)
+            return encode22(pid, u16(v / 0.0625))
+        case ("74D", "228057"): return encode22(pid, u16((scenario == .parkingAndBattery ? (52 + sin(t * 0.6) * 28) : 44.0) / 0.39063))
+        case ("74D", "228042"): return encode22(pid, u16(25 + 32768))
+        case ("74D", "228002"): return encode22(pid, u32(18420))
+        case ("74D", "228069"): return encode22(pid, u32(7210))
+        case ("74D", "228063"): return encode22(pid, u32(11210))
+        case ("74D", "228001"): return encode22(pid, [1])
+        case ("74D", "228012"): return encode22(pid, [0])
+        case ("74D", "228013"): return encode22(pid, [0])
+        case ("74D", "228014"): return encode22(pid, [gear == 0 ? 1 : 0])
+        case ("74D", "228015"): return encode22(pid, [reverseSw])
+        case ("74D", "228061"): return encode22(pid, u24(124847.2 * 100))
+        case ("74D", "2134"):
+            // 44 byte EMM 2134 payload (index 0..43 -> A..AR)
+            var p = [UInt8](repeating: 0, count: 44)
+            let amps = scenario == .parkingAndBattery ? sin(t * 0.5) * 28.0 : 14.6
+            let ampEnc = u16((amps + 200.0) / 0.01)
+            p[23] = ampEnc[0]; p[24] = ampEnc[1] // X, Y
+
+            let sleepV = scenario == .warningDemo ? 11.95 : 12.64
+            let sleepEnc = u16((sleepV - 11.5) / 0.001)
+            p[28] = sleepEnc[0]; p[29] = sleepEnc[1] // AC, AD
+
+            let crankV = scenario == .warningDemo ? 9.28 : 10.62
+            let crankEnc = u16(crankV / 0.001)
+            p[30] = crankEnc[0]; p[31] = crankEnc[1] // AE, AF
+
+            let altW = scenario == .parkingAndBattery ? (950 + sin(t * 0.6) * 550) : 780.0
+            let altEnc = u16(altW)
+            p[37] = altEnc[0]; p[38] = altEnc[1] // AL, AM
+            return encodeMultiFrame(prefix: "6134", payload: p)
+
+        // ABS 740
+        case ("740", "224B0E"): return encode22(pid, [pedal < 8 ? 24 : 0])
+        case ("740", "220100"):
+            let steer = sin(t * 0.45) * 38.0
+            return encode22(pid, u16((steer + 3276.7) / 0.1))
+        case ("740", "224B0B"):
+            let latG = sin(t * 0.45) * 0.34
+            return encode22(pid, [u8((latG + 2.54) / 0.02)])
+        case ("740", "224B07"):
+            let longG = cos(t * 0.25) * 2.1
+            return encode22(pid, [u8((longG + 12.7) / 0.1)])
+        case ("740", "224B0C"):
+            let yaw = sin(t * 0.45) * 14.0
+            return encode22(pid, u16((yaw + 6553.4) / 0.2))
+        case ("740", "224B00"): return encode22(pid, u16((speed + 0.1) / 0.01))
+        case ("740", "224B01"): return encode22(pid, u16((speed - 0.1) / 0.01))
+        case ("740", "224B02"): return encode22(pid, u16(speed / 0.01))
+        case ("740", "224B03"): return encode22(pid, u16((speed + 0.2) / 0.01))
+        case ("740", "224B06"):
+            let absKm = scenario == .warningDemo ? 131246.0 : 124852.4
+            let raw = UInt32(absKm / 0.01) & 0x0FFFFFFF
+            return encode22(pid, [
+                UInt8((raw >> 24) & 0x0F) | 0x20,
+                UInt8((raw >> 16) & 0xFF),
+                UInt8((raw >> 8) & 0xFF),
+                UInt8(raw & 0xFF)
+            ])
+
+        // EPS 742
+        case ("742", "220112"): return encode22(pid, signed16(sin(t * 0.45) * 3.8 * 10.0))
+        case ("742", "22012E"): return encode22(pid, [UInt8(bitPattern: Int8(38 / 2))])
+        case ("742", "22012F"): return encode22(pid, u16(14.22 * 256.0))
+
+        // Park 74E
+        case ("74E", "222037"):
+            let baseDist = scenario == .parkingAndBattery ? max(24, Int(170 - (t.truncatingRemainder(dividingBy: 12.0)) * 12)) : 255
+            let sd = UInt8(clamping: min(255, baseDist + 18))
+            let si = UInt8(clamping: min(255, baseDist))
+            let sgi = UInt8(clamping: min(255, baseDist + 6))
+            let sgd = UInt8(clamping: min(255, baseDist + 24))
+            var p = [UInt8](repeating: 0xFF, count: 12)
+            p[0] = sd; p[3] = si; p[6] = sgi; p[9] = sgd
+            return encodeMultiFrame(prefix: "622037", payload: p)
+        case ("74E", "222035"):
+            let baseDist = scenario == .parkingAndBattery ? max(24, Int(170 - (t.truncatingRemainder(dividingBy: 12.0)) * 12)) : 255
+            return encode22(pid, [UInt8(clamping: baseDist)])
+
+        // Klima 744
+        case ("744", "2121"): return encode21(pid, [u8((5.4 + sin(t * 0.2) * 0.8 + 40.0) / 0.4)])
+        case ("744", "2143"): return encode21(pid, [u8((1150.0 + sin(t * 0.3) * 200.0) / 50.0)])
+
+        // HFM 799
+        case ("799", "2174"):
+            return encodeMultiFrame(prefix: "6174", payload: [0x00, 0x00, 0x12, 0x00, 0x00, 0x00]) // C & 7 == 2 kart
+
+        // Airbag 752
+        case ("752", "22A002"):
+            return encode22(pid, [scenario == .warningDemo ? 0x20 : 0x00, 0x00])
+
+        // MediaNav 712
+        case ("712", "226501"): return encode22(pid, [u8((14.1 - 5.0) / 0.5)])
+        case ("712", "227701"): return encode22(pid, [0x40 | 0x09]) // 9 GPS uydusu
+        case ("712", "222901"): return encodeMultiFrame(prefix: "622901", payload: [0x00, 0x00, 0x00, 68, 0x00, 0x00])
+
+        default:
+            return nil
+        }
+    }
+
+    private func simulatedUDSDTCResponse(for header: String) -> String {
+        if scenario == .warningDemo {
+            switch header {
+            case "7E0":
+                // P0299-00 (02 99 00, status 0x09 -> TestFailed+Confirmed) + P2002-00 (20 02 00, status 0x04 -> Pending)
+                return encodeMultiFrame(prefix: "5902FF", payload: [0x02, 0x99, 0x00, 0x09, 0x20, 0x02, 0x00, 0x04])
+            case "745":
+                // B1214-00 (92 14 00, status 0x08 -> Confirmed)
+                return "5902FF92140008"
+            default:
+                return "5902FF"
+            }
+        }
+        return "5902FF"
+    }
+
+    // MARK: - Hex Encoding Helpers
+
+    private func encode22(_ pid: String, _ payload: [UInt8]) -> String {
+        let suffix = String(pid.dropFirst(2))
+        let hex = payload.map { String(format: "%02X", $0) }.joined()
+        return "62\(suffix)\(hex)"
+    }
+
+    private func encode21(_ pid: String, _ payload: [UInt8]) -> String {
+        let suffix = String(pid.dropFirst(2))
+        let hex = payload.map { String(format: "%02X", $0) }.joined()
+        return "61\(suffix)\(hex)"
+    }
+
+    private func encodeMultiFrame(prefix: String, payload: [UInt8]) -> String {
+        let fullHex = prefix + payload.map { String(format: "%02X", $0) }.joined()
+        let byteLen = fullHex.count / 2
+        let lenLine = String(format: "%03X", byteLen)
+        var lines: [String] = [lenLine]
+        let chars = Array(fullHex)
+        let chunkHexSize = 14 // 7 byte per ISO-TP chunk
+        var seq = 0
+        var offset = 0
+        while offset < chars.count {
+            let end = min(offset + chunkHexSize, chars.count)
+            let chunk = String(chars[offset..<end])
+            lines.append(String(format: "%X:%@", seq, chunk))
+            seq += 1
+            offset = end
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func u8(_ value: Double) -> UInt8 {
+        UInt8(clamping: Int(value.rounded()))
+    }
+
+    private func u16(_ value: Double) -> [UInt8] {
+        let clamped = UInt16(clamping: Int(value.rounded()))
+        return [UInt8((clamped >> 8) & 0xFF), UInt8(clamped & 0xFF)]
+    }
+
+    private func u24(_ value: Double) -> [UInt8] {
+        let clamped = UInt32(clamping: Int64(value.rounded()))
+        return [
+            UInt8((clamped >> 16) & 0xFF),
+            UInt8((clamped >> 8) & 0xFF),
+            UInt8(clamped & 0xFF)
+        ]
+    }
+
+    private func u32(_ value: Double) -> [UInt8] {
+        let clamped = UInt32(clamping: Int64(value.rounded()))
+        return [
+            UInt8((clamped >> 24) & 0xFF),
+            UInt8((clamped >> 16) & 0xFF),
+            UInt8((clamped >> 8) & 0xFF),
+            UInt8(clamped & 0xFF)
+        ]
+    }
+
+    private func signed16(_ value: Double) -> [UInt8] {
+        let clamped = Int16(clamping: Int(value.rounded()))
+        let u = UInt16(bitPattern: clamped)
+        return [UInt8((u >> 8) & 0xFF), UInt8(u & 0xFF)]
+    }
+}

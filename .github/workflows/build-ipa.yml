@@ -1,0 +1,81 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Find Available iPhone Simulator
+        id: sim
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data.get('devices', {}).items(), reverse=True):
+              for d in devs:
+                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
+                      print(d['udid'])
+                      sys.exit(0)
+          ")
+          echo "udid=$SIM_ID" >> $GITHUB_OUTPUT
+          echo "Selected simulator: $SIM_ID"
+
+      - name: Run Unit Tests on Simulator
+        run: |
+          xcodebuild test \
+            -project ClioTelemetry.xcodeproj \
+            -scheme ClioTelemetry \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Unsigned Release App
+        run: |
+          xcodebuild build \
+            -project ClioTelemetry.xcodeproj \
+            -scheme ClioTelemetry \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/ClioTelemetry.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Build failed: $APP_PATH not found"
+            exit 1
+          fi
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -qry ClioTelemetry.ipa Payload
+          ls -lh ClioTelemetry.ipa
+
+      - name: Upload ClioTelemetry.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClioTelemetry-iOS-IPA
+          path: build/ClioTelemetry.ipa
+          retention-days: 30

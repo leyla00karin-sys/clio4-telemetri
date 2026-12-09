@@ -1,0 +1,239 @@
+import Foundation
+
+enum ISOTPError: Error, Equatable, LocalizedError {
+    case noData
+    case busBusyOrError(String)
+    case negativeResponse(serviceID: UInt8, nrc: UInt8)
+    case unexpectedResponsePrefix(expected: String, got: String)
+    case malformedFrame(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noData: return "ECU yanıt vermedi (NO DATA)"
+        case .busBusyOrError(let msg): return "OBD hatası: \(msg)"
+        case .negativeResponse(let sid, let nrc):
+            return String(format: "UDS ret yanıtı: 7F %02X %02X", sid, nrc)
+        case .unexpectedResponsePrefix(let exp, let got):
+            return "Beklenmeyen yanıt ön eki (\(exp) yerine \(got))"
+        case .malformedFrame(let msg):
+            return "Bozuk CAN çerçevesi: \(msg)"
+        }
+    }
+}
+
+enum ISOTPParser {
+    private static let errorTokens = [
+        "NO DATA", "UNABLE TO CONNECT", "BUS INIT", "CAN ERROR",
+        "STOPPED", "DATA ERROR", "BUFFER FULL", "FB ERROR", "?"
+    ]
+
+    /// ELM327 ham metin yanıtını saf UDS/OBD byte dizisine dönüştürür (örn: [0x62, 0x24, 0x2C, 0x07, 0xD0])
+    static func extractResponseBytes(from rawResponse: String) throws -> [UInt8] {
+        let cleaned = rawResponse
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: ">", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if cleaned.isEmpty {
+            throw ISOTPError.noData
+        }
+
+        let upper = cleaned.uppercased()
+        for err in errorTokens where upper.contains(err) {
+            if err == "NO DATA" {
+                throw ISOTPError.noData
+            }
+            throw ISOTPError.busBusyOrError(err)
+        }
+
+        let lines = cleaned
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.uppercased().hasPrefix("SEARCHING") }
+
+        guard !lines.isEmpty else {
+            throw ISOTPError.noData
+        }
+
+        // Çoklu çerçeve kontrolü (ELM327 ISO-TP: "02E\n0:6134...\n1:...\n2:...")
+        let hasIndexedLines = lines.contains { line in
+            line.count >= 2 && line[line.index(after: line.startIndex)] == ":"
+        }
+
+        if hasIndexedLines {
+            var declaredByteCount: Int?
+            var frameChunks: [(Int, String)] = []
+
+            for line in lines {
+                let compact = line.replacingOccurrences(of: " ", with: "")
+                if let colonIdx = compact.firstIndex(of: ":") {
+                    let prefix = String(compact[..<colonIdx])
+                    let hexPart = String(compact[compact.index(after: colonIdx)...])
+                    if let seq = Int(prefix, radix: 16) {
+                        frameChunks.append((seq, hexPart))
+                    }
+                } else if compact.count <= 4, let len = Int(compact, radix: 16) {
+                    declaredByteCount = len
+                }
+            }
+
+            guard !frameChunks.isEmpty else {
+                throw ISOTPError.malformedFrame(cleaned)
+            }
+
+            let joinedHex = frameChunks
+                .sorted { $0.0 < $1.0 }
+                .map(\.1)
+                .joined()
+
+            var bytes = try hexToBytes(joinedHex)
+            if let len = declaredByteCount, len > 0, bytes.count > len {
+                bytes = Array(bytes.prefix(len))
+            }
+            return try validateNotNegative(bytes)
+        }
+
+        // Tek çerçeve veya başlıklı satırlar: birden fazla satır varsa ilk geçerli veri satırını birleştir
+        var combinedBytes: [UInt8] = []
+        for line in lines {
+            let compact = line.replacingOccurrences(of: " ", with: "")
+            // Eğer 3 haneli CAN header + 2 haneli PCI byte ile başlıyorsa (örn. 7E80562242C...) temizle
+            if compact.count >= 5,
+               (compact.hasPrefix("7") || compact.hasPrefix("6")),
+               compact.count % 2 == 1 {
+                let withoutHeader = String(compact.dropFirst(3))
+                let raw = try hexToBytes(withoutHeader)
+                if let first = raw.first, (first & 0xF0) == 0x00, Int(first) < raw.count {
+                    combinedBytes.append(contentsOf: raw.dropFirst().prefix(Int(first)))
+                    continue
+                }
+            }
+            combinedBytes.append(contentsOf: try hexToBytes(compact))
+        }
+
+        return try validateNotNegative(combinedBytes)
+    }
+
+    /// Beklenen PID'e göre (22XXXX -> 62XXXX, 21XX -> 61XX, 01XX -> 41XX) başlığı doğrular ve A.. payload byte'larını döndürür
+    static func extractPayload(forPID modeAndPID: String, from rawResponse: String) throws -> [UInt8] {
+        let bytes = try extractResponseBytes(from: rawResponse)
+        let reqBytes = try hexToBytes(modeAndPID)
+        guard !reqBytes.isEmpty else {
+            throw ISOTPError.malformedFrame("Boş PID")
+        }
+
+        let expectedHeader = [reqBytes[0] &+ 0x40] + Array(reqBytes.dropFirst())
+        guard bytes.count >= expectedHeader.count else {
+            throw ISOTPError.malformedFrame("Yanıt çok kısa (\(bytes.count) byte)")
+        }
+
+        let actualHeader = Array(bytes.prefix(expectedHeader.count))
+        guard actualHeader == expectedHeader else {
+            let expHex = expectedHeader.map { String(format: "%02X", $0) }.joined()
+            let gotHex = actualHeader.map { String(format: "%02X", $0) }.joined()
+            throw ISOTPError.unexpectedResponsePrefix(expected: expHex, got: gotHex)
+        }
+
+        return Array(bytes.dropFirst(expectedHeader.count))
+    }
+
+    /// UDS 19 02 FF yanıtını DTC listesine çözer (59 02 <mask> [hi, mid, sub, status]...)
+    static func parseUDSDTCs(from rawResponse: String, ecu: ECUModule) throws -> [DTCEntry] {
+        let bytes = try extractResponseBytes(from: rawResponse)
+        guard bytes.count >= 3, bytes[0] == 0x59, bytes[1] == 0x02 else {
+            throw ISOTPError.unexpectedResponsePrefix(expected: "5902", got: bytes.prefix(2).map { String(format: "%02X", $0) }.joined())
+        }
+        let payload = Array(bytes.dropFirst(3))
+        var entries: [DTCEntry] = []
+        var i = 0
+        while i + 3 < payload.count {
+            let hi = payload[i]
+            let mid = payload[i + 1]
+            let sub = payload[i + 2]
+            let statusRaw = payload[i + 3]
+            let code = DTCDictionary.decodeUDSCode(high: hi, mid: mid)
+            let (desc, sev) = DTCDictionary.describe(code: code, ecu: ecu)
+            let flags = DTCStatusFlags(rawValue: statusRaw)
+            entries.append(
+                DTCEntry(
+                    id: "\(ecu.rawValue)_\(code)_\(String(format: "%02X", sub))",
+                    code: code,
+                    subtypeByte: sub,
+                    ecu: ecu,
+                    statusFlags: flags,
+                    descriptionTR: desc,
+                    severity: sev
+                )
+            )
+            i += 4
+        }
+        return entries
+    }
+
+    /// Standart OBD Mode 03 / 07 yanıtını çözer (43 / 47 [hi, mid]...)
+    static func parseOBDDTCs(from rawResponse: String, isPending: Bool, ecu: ECUModule = .ecm) throws -> [DTCEntry] {
+        let bytes = try extractResponseBytes(from: rawResponse)
+        let expectedSID: UInt8 = isPending ? 0x47 : 0x43
+        guard let sidIdx = bytes.firstIndex(of: expectedSID) else {
+            throw ISOTPError.unexpectedResponsePrefix(expected: String(format: "%02X", expectedSID), got: bytes.prefix(1).map { String(format: "%02X", $0) }.joined())
+        }
+        var payload = Array(bytes[(sidIdx + 1)...])
+        // Bazı ECU'larda ilk byte DTC sayısıdır (tek uzunlukta veya 2 byte çiftleri öncesi)
+        if payload.count % 2 == 1 {
+            payload.removeFirst()
+        }
+        var entries: [DTCEntry] = []
+        var i = 0
+        while i + 1 < payload.count {
+            let hi = payload[i]
+            let mid = payload[i + 1]
+            if hi == 0 && mid == 0 {
+                i += 2
+                continue
+            }
+            let code = DTCDictionary.decodeUDSCode(high: hi, mid: mid)
+            let (desc, sev) = DTCDictionary.describe(code: code, ecu: ecu)
+            let flags: DTCStatusFlags = isPending ? [.pending] : [.confirmed, .testFailed]
+            entries.append(
+                DTCEntry(
+                    id: "\(ecu.rawValue)_\(code)_obd_\(isPending ? "p" : "c")",
+                    code: code,
+                    subtypeByte: 0,
+                    ecu: ecu,
+                    statusFlags: flags,
+                    descriptionTR: desc,
+                    severity: sev
+                )
+            )
+            i += 2
+        }
+        return entries
+    }
+
+    static func hexToBytes(_ hex: String) throws -> [UInt8] {
+        let clean = hex.filter { !$0.isWhitespace }
+        guard clean.count % 2 == 0 else {
+            throw ISOTPError.malformedFrame("Tek sayıda hex karakter: \(clean)")
+        }
+        var result: [UInt8] = []
+        result.reserveCapacity(clean.count / 2)
+        var idx = clean.startIndex
+        while idx < clean.endIndex {
+            let next = clean.index(idx, offsetBy: 2)
+            let pair = String(clean[idx..<next])
+            guard let b = UInt8(pair, radix: 16) else {
+                throw ISOTPError.malformedFrame("Geçersiz hex: \(pair)")
+            }
+            result.append(b)
+            idx = next
+        }
+        return result
+    }
+
+    private static func validateNotNegative(_ bytes: [UInt8]) throws -> [UInt8] {
+        if bytes.count >= 3, bytes[0] == 0x7F {
+            throw ISOTPError.negativeResponse(serviceID: bytes[1], nrc: bytes[2])
+        }
+        return bytes
+    }
+}

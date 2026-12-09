@@ -1,0 +1,227 @@
+import SwiftUI
+
+struct ConnectionSheetView: View {
+    @ObservedObject var store: TelemetryStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var showConsole: Bool = false
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(spacing: 12) {
+                    currentStatusCard
+                    bleScannerCard
+                    demoModeCard
+                    preferencesCard
+                    consoleCard
+                }
+                .padding(14)
+            }
+            .background(RSTheme.bgPrimary.ignoresSafeArea())
+            .navigationTitle("Bağlantı & Ayarlar")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Kapat") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var currentStatusCard: some View {
+        RSCard {
+            SectionHeaderRow(title: "AKTİF DURUM", icon: "dot.radiowaves.left.and.right")
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.connectionState.badgeText)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.white)
+                    Text(store.bleTransport.bluetoothStateText)
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+                Spacer()
+                if store.connectionState.isConnected {
+                    Button("Bağlantıyı Kes") {
+                        Task { await store.disconnect() }
+                    }
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(RSTheme.dangerRed.opacity(0.2))
+                    .foregroundColor(RSTheme.dangerRed)
+                    .cornerRadius(8)
+                }
+            }
+        }
+    }
+
+    private var bleScannerCard: some View {
+        RSCard {
+            SectionHeaderRow(
+                title: "VGATE ICAR PRO 2S (BLE)",
+                icon: "antenna.radiowaves.left.and.right",
+                trailingText: store.bleTransport.isScanning ? "Taranıyor..." : nil
+            )
+
+            Text("Not: iPhone Bluetooth Ayarları'ndan eşleştirmeyin; Vgate BLE adaptörü doğrudan uygulama içinden bağlanır (genelde 'IOS-Vlink' adıyla görünür).")
+                .font(.caption2)
+                .foregroundColor(RSTheme.textSecondary)
+
+            HStack(spacing: 10) {
+                Button {
+                    if store.bleTransport.isScanning {
+                        store.bleTransport.stopScan()
+                    } else {
+                        store.bleTransport.startScan()
+                    }
+                } label: {
+                    Label(
+                        store.bleTransport.isScanning ? "Taramayı Durdur" : "BLE Adaptör Tara",
+                        systemImage: store.bleTransport.isScanning ? "stop.circle.fill" : "magnifyingglass"
+                    )
+                    .font(.caption.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(RSTheme.rsYellow)
+                    .foregroundColor(.black)
+                    .cornerRadius(10)
+                }
+            }
+
+            if !store.bleTransport.discoveredDevices.isEmpty {
+                ForEach(store.bleTransport.discoveredDevices) { device in
+                    Button {
+                        store.connectToBLEDevice(device)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Image(systemName: device.isLikelyOBD ? "bolt.car.fill" : "wave.3.right")
+                                .foregroundColor(device.isLikelyOBD ? RSTheme.rsYellow : RSTheme.textSecondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(device.name)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(.white)
+                                Text("Sinyal: \(device.rssi) dBm")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(RSTheme.textMuted)
+                            }
+                            Spacer()
+                            Text("Bağlan")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(RSTheme.rsYellow)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(RSTheme.bgElevated))
+                    }
+                }
+            }
+        }
+    }
+
+    private var demoModeCard: some View {
+        RSCard {
+            SectionHeaderRow(title: "DEMO / SİMÜLASYON MODU", icon: "play.rectangle.fill", accent: RSTheme.accentBlue)
+
+            ForEach(DemoScenario.allCases) { scenario in
+                Button {
+                    store.startDemoMode(scenario: scenario)
+                    dismiss()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(scenario.rawValue)
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(.white)
+                            Text(scenario.subtitleTR)
+                                .font(.caption2)
+                                .foregroundColor(RSTheme.textSecondary)
+                        }
+                        Spacer()
+                        if store.connectionState == .connectedDemo(scenario) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(RSTheme.accentBlue)
+                        } else {
+                            Text("Başlat")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(RSTheme.accentBlue)
+                        }
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(RSTheme.bgElevated))
+                }
+            }
+        }
+    }
+
+    private var preferencesCard: some View {
+        RSCard {
+            SectionHeaderRow(title: "TELEMETRİ AYARLARI", icon: "gearshape.fill")
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Okuma Hızı")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(RSTheme.textSecondary)
+                Picker("Okuma Hızı", selection: $store.pollingSpeed) {
+                    ForEach(PollingSpeed.allCases) { spd in
+                        Text(spd.rawValue).tag(spd)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Toggle(isOn: $store.keepScreenAwake) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Bağlıyken Ekranı Açık Tut")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                    Text("Sürüş sırasında iPhone ekranının kapanmasını engeller.")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+            }
+            .tint(RSTheme.rsYellow)
+        }
+    }
+
+    private var consoleCard: some View {
+        RSCard {
+            Button {
+                showConsole.toggle()
+                store.refreshLogs()
+            } label: {
+                SectionHeaderRow(
+                    title: "CANLI OBD TX/RX KONSOLU",
+                    icon: "terminal.fill",
+                    trailingText: showConsole ? "Gizle" : "Göster"
+                )
+            }
+
+            if showConsole {
+                if store.obdLogs.isEmpty {
+                    Text("Henüz OBD trafiği yok.")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textMuted)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(store.obdLogs.suffix(30).reversed()) { entry in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(entry.direction)
+                                    .font(.caption2.weight(.bold).monospaced())
+                                    .foregroundColor(entry.direction == "TX" ? RSTheme.rsYellow : (entry.direction == "BLOCKED" ? RSTheme.dangerRed : RSTheme.accentBlue))
+                                    .frame(width: 48, alignment: .leading)
+                                Text(entry.message)
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(RSTheme.textSecondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(RSTheme.bgPrimary))
+                }
+            }
+        }
+    }
+}

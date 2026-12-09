@@ -1,0 +1,375 @@
+import Charts
+import SwiftUI
+
+struct AnalysisView: View {
+    @ObservedObject var store: TelemetryStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Analiz Bölümü", selection: $store.analysisSection) {
+                ForEach(AnalysisSection.allCases) { sec in
+                    Text(sec.rawValue).tag(sec)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(RSTheme.bgPrimary)
+
+            ScrollView {
+                VStack(spacing: 12) {
+                    switch store.analysisSection {
+                    case .overview:
+                        overviewSection
+                    case .dpf:
+                        dpfSection
+                    case .injectors:
+                        injectorsSection
+                    case .battery:
+                        batterySection
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+        .background(RSTheme.bgPrimary)
+    }
+
+    // MARK: - 1. Özet & Akıllı Uyarılar
+
+    private var overviewSection: some View {
+        let rep = store.analysis
+        return Group {
+            RSCard {
+                SectionHeaderRow(title: "ARAÇ SAĞLIK PUANI", icon: "heart.text.square.fill")
+                HStack(spacing: 16) {
+                    ZStack {
+                        Circle()
+                            .stroke(RSTheme.bgElevated, lineWidth: 10)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(rep.overallScore) / 100.0)
+                            .stroke(
+                                RSTheme.scoreColor(rep.overallScore),
+                                style: StrokeStyle(lineWidth: 10, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
+                        VStack(spacing: 1) {
+                            Text("\(rep.overallScore)")
+                                .font(.system(size: 30, weight: .black, design: .rounded))
+                                .foregroundColor(.white)
+                            Text("/ 100")
+                                .font(.caption2)
+                                .foregroundColor(RSTheme.textMuted)
+                        }
+                    }
+                    .frame(width: 92, height: 92)
+
+                    VStack(spacing: 6) {
+                        ForEach(rep.subsystemScores) { sub in
+                            HStack {
+                                Text(sub.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(RSTheme.textSecondary)
+                                Spacer()
+                                Text(sub.statusText)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(RSTheme.scoreColor(sub.score))
+                                Text("\(sub.score)")
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundColor(.white)
+                                    .frame(width: 28, alignment: .trailing)
+                            }
+                        }
+                    }
+                }
+            }
+
+            RSCard {
+                SectionHeaderRow(
+                    title: "AKILLI ANALİZ & UYARILAR",
+                    icon: "exclamationmark.triangle.fill",
+                    accent: rep.alerts.isEmpty ? RSTheme.okGreen : RSTheme.warnOrange,
+                    trailingText: "\(rep.alerts.count) kayıt"
+                )
+
+                if rep.alerts.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundColor(RSTheme.okGreen)
+                            .font(.title3)
+                        Text(store.connectionState.isConnected
+                             ? "Şu anda kritik veya uyarı düzeyinde anomali tespit edilmedi."
+                             : "Canlı analiz için adaptöre bağlanın veya Demo Modu başlatın.")
+                            .font(.caption)
+                            .foregroundColor(RSTheme.textSecondary)
+                    }
+                    .padding(.vertical, 6)
+                } else {
+                    ForEach(rep.alerts) { alert in
+                        AlertRowCard(alert: alert)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. DPF & Emisyon Derin Analiz
+
+    private var dpfSection: some View {
+        let dpf = store.analysis.dpf
+        let sootPct = (dpf.sootPercent ?? 0) / 100.0
+
+        return Group {
+            RSCard {
+                SectionHeaderRow(
+                    title: "DPF PARTİKÜL FİLTRESİ",
+                    icon: "aqi.medium",
+                    accent: dpf.isRegenActive ? RSTheme.warnOrange : RSTheme.rsYellow
+                )
+
+                HStack(spacing: 8) {
+                    StatusPill(
+                        text: dpf.isRegenActive ? "REJEN AKTİF" : "Normal Sürüş",
+                        color: dpf.isRegenActive ? RSTheme.warnOrange : RSTheme.okGreen
+                    )
+                    StatusPill(
+                        text: dpf.isNoxPurgeActive ? "NOx Purge Aktif" : "NOx Beklemede",
+                        color: dpf.isNoxPurgeActive ? RSTheme.accentBlue : RSTheme.textMuted
+                    )
+                    if dpf.isSoxPurgeActive {
+                        StatusPill(text: "SOx Temizlik", color: RSTheme.warnOrange)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Kurum Doluluğu (CSF)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(RSTheme.textSecondary)
+                        Spacer()
+                        Text(dpf.sootGrams.map { String(format: "%.2f g (%%%.0f)", $0, dpf.sootPercent ?? 0) } ?? "—")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundColor(.white)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(RSTheme.bgElevated)
+                            Capsule()
+                                .fill(sootPct > 0.72 ? RSTheme.warnOrange : RSTheme.okGreen)
+                                .frame(width: geo.size.width * min(1, max(0, sootPct)))
+                        }
+                    }
+                    .frame(height: 10)
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    MetricTile(
+                        title: "EGZOZ (DPF ÖNÜ)",
+                        valueText: dpf.exhaustTempC.map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "°C",
+                        accent: (dpf.exhaustTempC ?? 0) > 520 ? RSTheme.warnOrange : .white
+                    )
+                    MetricTile(
+                        title: "FARK BASINCI",
+                        valueText: dpf.diffPressureMbar.map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "mbar",
+                        accent: (dpf.diffPressureMbar ?? 0) > 120 ? RSTheme.warnOrange : RSTheme.accentBlue
+                    )
+                    MetricTile(
+                        title: "YAĞ KURUM (OWE)",
+                        valueText: dpf.oilSootPercent.map { String(format: "%.1f", $0) } ?? "—",
+                        unit: "%",
+                        accent: (dpf.oilSootPercent ?? 0) > 5.0 ? RSTheme.dangerRed : RSTheme.okGreen,
+                        subtitle: dpf.oilVerdict
+                    )
+                }
+            }
+
+            RSCard {
+                SectionHeaderRow(
+                    title: "SON 10 DPF REJEN ARALIĞI (KM)",
+                    icon: "chart.bar.fill",
+                    trailingText: dpf.averageIntervalKm.map { String(format: "Ort: %.0f km", $0) }
+                )
+
+                if dpf.intervalsKm.isEmpty {
+                    Text("10 döngülük DPF geçmişi için Araç → Ekspertiz taraması çalıştırın veya bekleyin.")
+                        .font(.caption)
+                        .foregroundColor(RSTheme.textSecondary)
+                } else {
+                    Chart(Array(dpf.intervalsKm.enumerated()), id: \.offset) { idx, km in
+                        BarMark(
+                            x: .value("Döngü", "#\(idx + 1)"),
+                            y: .value("KM", km)
+                        )
+                        .foregroundStyle(km < 300 ? RSTheme.warnOrange : RSTheme.rsYellow)
+                        .cornerRadius(4)
+                    }
+                    .frame(height: 160)
+                    .chartYAxis {
+                        AxisMarks(position: .leading)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 3. Enjektör ZFC Denge Analizi
+
+    private var injectorsSection: some View {
+        let inj = store.analysis.injectors
+        let cylData: [(String, Double)] = inj.values.enumerated().map { idx, val in
+            ("Sil.\(idx + 1)", val ?? 0)
+        }
+
+        return Group {
+            RSCard {
+                SectionHeaderRow(
+                    title: "ENJEKTÖR ZFC DÜZELTME DENGESİ",
+                    icon: "drop.fill",
+                    accent: RSTheme.color(for: inj.severity)
+                )
+
+                HStack {
+                    StatusPill(text: inj.verdict, color: RSTheme.color(for: inj.severity))
+                    Spacer()
+                    if let spread = inj.spreadUs {
+                        Text(String(format: "Max Fark: %.1f µs", spread))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundColor(.white)
+                    }
+                }
+
+                Chart(cylData, id: \.0) { item in
+                    RuleMark(y: .value("Sıfır", 0))
+                        .foregroundStyle(Color.white.opacity(0.25))
+                    BarMark(
+                        x: .value("Silindir", item.0),
+                        y: .value("µs", item.1)
+                    )
+                    .foregroundStyle(abs(item.1) > 50 ? RSTheme.dangerRed : (abs(item.1) > 28 ? RSTheme.warnOrange : RSTheme.okGreen))
+                    .cornerRadius(6)
+                }
+                .chartYScale(domain: -100...100)
+                .frame(height: 190)
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(0..<4, id: \.self) { idx in
+                        let v = inj.values[idx]
+                        MetricTile(
+                            title: "\(idx + 1). SİLİNDİR ZFC",
+                            valueText: v.map { String(format: "%+.1f", $0) } ?? "—",
+                            unit: "µs",
+                            accent: abs(v ?? 0) > 50 ? RSTheme.dangerRed : .white
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 4. Akü & EMM Enerji Yönetimi
+
+    private var batterySection: some View {
+        let bat = store.analysis.battery
+        let totalStarts = store.readings["emm_total_starts"]?.value
+        let normalStarts = store.readings["emm_normal_starts"]?.value
+        let ssStarts = store.readings["emm_ss_starts"]?.value
+
+        return Group {
+            RSCard {
+                SectionHeaderRow(
+                    title: "AKÜ & ALTERNATÖR (EMM 74D)",
+                    icon: "battery.100.bolt",
+                    accent: RSTheme.color(for: bat.crankSeverity)
+                )
+
+                HStack {
+                    StatusPill(text: bat.crankVerdict, color: RSTheme.color(for: bat.crankSeverity))
+                    Spacer()
+                    if let amps = bat.currentAmps {
+                        Text(amps >= 0 ? String(format: "Şarj: +%.1f A", amps) : String(format: "Deşarj: %.1f A", amps))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundColor(amps >= 0 ? RSTheme.okGreen : RSTheme.warnOrange)
+                    }
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    MetricTile(
+                        title: "DOLULUK (SOC)",
+                        valueText: bat.socPercent.map { String(format: "%.1f", $0) } ?? "—",
+                        unit: "%",
+                        accent: (bat.socPercent ?? 85) < 75 ? RSTheme.warnOrange : RSTheme.okGreen
+                    )
+                    MetricTile(
+                        title: "EMM VOLTAJ",
+                        valueText: bat.voltageV.map { String(format: "%.2f", $0) } ?? "—",
+                        unit: "V",
+                        accent: RSTheme.rsYellow
+                    )
+                    MetricTile(
+                        title: "AKÜ AKIMI",
+                        valueText: bat.currentAmps.map { String(format: "%+.1f", $0) } ?? "—",
+                        unit: "A",
+                        accent: (bat.currentAmps ?? 0) >= 0 ? RSTheme.okGreen : RSTheme.warnOrange
+                    )
+                    MetricTile(
+                        title: "SON MARŞ MİN V",
+                        valueText: bat.crankMinV.map { String(format: "%.2f", $0) } ?? "—",
+                        unit: "V",
+                        accent: RSTheme.color(for: bat.crankSeverity)
+                    )
+                    MetricTile(
+                        title: "UYKU VOLTAJI",
+                        valueText: bat.sleepV.map { String(format: "%.2f", $0) } ?? "—",
+                        unit: "V"
+                    )
+                    MetricTile(
+                        title: "ALT. YÜK / GÜÇ",
+                        valueText: bat.altLoadPercent.map { String(format: "%.0f%%", $0) } ?? "—",
+                        unit: bat.altMechanicalWatts.map { String(format: "%.0fW", $0) } ?? ""
+                    )
+                }
+            }
+
+            RSCard {
+                SectionHeaderRow(title: "MARŞ & START-STOP İSTATİSTİĞİ", icon: "arrow.triangle.2.circlepath")
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    MetricTile(title: "TOPLAM MARŞ", valueText: totalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                    MetricTile(title: "NORMAL MARŞ", valueText: normalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                    MetricTile(title: "START&STOP", valueText: ssStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                }
+            }
+        }
+    }
+}
+
+private struct AlertRowCard: View {
+    let alert: VehicleAlert
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(RSTheme.color(for: alert.severity))
+                    .frame(width: 8, height: 8)
+                Text(alert.title)
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.white)
+            }
+            Text(alert.detail)
+                .font(.caption2)
+                .foregroundColor(RSTheme.textSecondary)
+            Text("Öneri: \(alert.advice)")
+                .font(.caption2)
+                .foregroundColor(RSTheme.rsYellow.opacity(0.9))
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(RSTheme.bgElevated)
+        )
+    }
+}
