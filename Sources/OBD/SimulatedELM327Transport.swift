@@ -383,7 +383,7 @@ final class SimulatedELM327Transport: OBDTransport {
 
         // MediaNav 712
         case ("712", "226501"): return encode22(pid, [u8((14.1 - 5.0) / 0.5)])
-        case ("712", "227701"): return encode22(pid, [0x40 | 0x09]) // 9 GPS uydusu
+        case ("712", "227701"): return encode22(pid, [0x49]) // 9 GPS uydusu (0x40 | 0x09)
         case ("712", "222901"): return encodeMultiFrame(prefix: "622901", payload: [0x00, 0x00, 0x00, 68, 0x00, 0x00])
 
         default:
