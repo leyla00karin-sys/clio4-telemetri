@@ -1,0 +1,49 @@
+workflows:
+  ios-unsigned-ipa:
+    name: Clio4 Telemetri (Unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+
+    environment:
+      xcode: latest
+
+    scripts:
+      - name: Install XcodeGen and Generate Project
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Build Unsigned Release App
+        script: |
+          xcodebuild build \
+            -project ClioTelemetry.xcodeproj \
+            -scheme ClioTelemetry \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package Unsigned IPA
+        script: |
+          mkdir -p build/Payload
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/ClioTelemetry.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Build failed: $APP_PATH not found"
+            exit 1
+          fi
+          if [ ! -f "$APP_PATH/Assets.car" ]; then
+            echo "Build failed: $APP_PATH/Assets.car not found (AppIcon missing)"
+            exit 1
+          fi
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -qry ClioTelemetry.ipa Payload
+          ls -lh ClioTelemetry.ipa
+
+    artifacts:
+      - build/ClioTelemetry.ipa
