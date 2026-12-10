@@ -5,7 +5,6 @@ enum SensorCategory: String, CaseIterable, Identifiable, Codable {
     case engine = "Motor"
     case dpf = "DPF & Emisyon"
     case battery = "Akü & Şarj"
-    case tpms = "TPMS"
     case park = "Park"
     case climate = "Klima & Kışlık"
     case chassis = "Şasi & ABS"

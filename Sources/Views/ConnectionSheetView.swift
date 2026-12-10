@@ -54,6 +54,25 @@ struct ConnectionSheetView: View {
                     .cornerRadius(8)
                 }
             }
+
+            if store.connectionState.isConnected && store.pollCycleMs > 0 {
+                pollingMetricsRow
+            }
+        }
+    }
+
+    private var pollingMetricsRow: some View {
+        let hz = 1000.0 / Double(max(1, store.pollCycleMs))
+        return HStack(spacing: 12) {
+            Label(String(format: "%d ms (%.1f Hz)", store.pollCycleMs, hz), systemImage: "speedometer")
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundColor(RSTheme.okGreen)
+            if store.skippedECUCount > 0 {
+                Label("\(store.skippedECUCount) modül beklemede", systemImage: "pause.circle")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(RSTheme.textMuted)
+            }
+            Spacer()
         }
     }
 

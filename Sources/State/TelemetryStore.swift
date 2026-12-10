@@ -44,7 +44,7 @@ enum AnalysisSection: String, CaseIterable, Identifiable {
 }
 
 enum VehicleSection: String, CaseIterable, Identifiable {
-    case tpmsPark = "TPMS & Park"
+    case park = "Park Radarı"
     case climateWinter = "Klima & Kışlık"
     case expertise = "Ekspertiz"
     case dtc = "Arıza Kodları"
@@ -61,9 +61,9 @@ enum PollingSpeed: String, CaseIterable, Identifiable {
 
     var interCyclePauseNs: UInt64 {
         switch self {
-        case .high: return 35_000_000
-        case .balanced: return 140_000_000
-        case .eco: return 350_000_000
+        case .high: return 10_000_000
+        case .balanced: return 40_000_000
+        case .eco: return 180_000_000
         }
     }
 }
@@ -102,13 +102,16 @@ enum ConnectionState: Equatable {
 final class TelemetryStore: ObservableObject {
     @Published var selectedTab: AppTab = .cockpit
     @Published var analysisSection: AnalysisSection = .overview
-    @Published var vehicleSection: VehicleSection = .tpmsPark
+    @Published var vehicleSection: VehicleSection = .park
 
     @Published private(set) var connectionState: ConnectionState = .disconnected
     @Published private(set) var readings: [String: SensorReading] = [:]
     @Published private(set) var history: [String: [TimeSeriesPoint]] = [:]
     @Published private(set) var analysis: VehicleAnalysisReport = TelemetryAnalyzer.analyze(readings: [:])
     @Published private(set) var obdLogs: [OBDLogEntry] = []
+    @Published private(set) var pollCycleMs: Int = 0
+    @Published private(set) var pollRateHz: Double = 0.0
+    @Published private(set) var skippedECUCount: Int = 0
 
     @Published var pollingSpeed: PollingSpeed = .balanced
     @Published var keepScreenAwake: Bool = true {
@@ -142,11 +145,16 @@ final class TelemetryStore: ObservableObject {
     private var simTransport: SimulatedELM327Transport?
     private var session: ELM327Session?
     private var pollingTask: Task<Void, Never>?
-    private var lastTripSampleDate: Date = .distantPast
+    private var recordingTask: Task<Void, Never>?
     private var wasRegenActive: Bool = false
     private var cancellables = Set<AnyCancellable>()
 
     private let maxHistoryPoints = 180
+
+    func isReadingStale(_ sensorID: String, maxAge: TimeInterval = 8.0) -> Bool {
+        guard let reading = readings[sensorID] else { return false }
+        return Date().timeIntervalSince(reading.timestamp) > maxAge
+    }
 
     init() {
         bleTransport.setDisconnectHandler { [weak self] in
@@ -214,6 +222,7 @@ final class TelemetryStore: ObservableObject {
     func disconnect() async {
         pollingTask?.cancel()
         pollingTask = nil
+        stopRecordingTimer()
         if tripRecorder.isRecording {
             tripRecorder.stopRecording()
         }
@@ -222,6 +231,9 @@ final class TelemetryStore: ObservableObject {
         simTransport = nil
         session = nil
         connectionState = .disconnected
+        pollCycleMs = 0
+        pollRateHz = 0.0
+        skippedECUCount = 0
         wasRegenActive = false
         updateIdleTimer()
     }
@@ -230,10 +242,14 @@ final class TelemetryStore: ObservableObject {
         if case .connectedBLE = connectionState {
             pollingTask?.cancel()
             pollingTask = nil
+            stopRecordingTimer()
             if tripRecorder.isRecording {
                 tripRecorder.stopRecording()
             }
             session = nil
+            pollCycleMs = 0
+            pollRateHz = 0.0
+            skippedECUCount = 0
             connectionState = .error("BLE bağlantısı kesildi")
             updateIdleTimer()
         }
@@ -247,10 +263,28 @@ final class TelemetryStore: ObservableObject {
 
     func toggleRecording() {
         if tripRecorder.isRecording {
+            stopRecordingTimer()
             tripRecorder.stopRecording()
         } else {
             tripRecorder.startRecording(isDemo: connectionState.isDemo)
+            startRecordingTimer()
         }
+    }
+
+    private func startRecordingTimer() {
+        recordingTask?.cancel()
+        recordingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.tripRecorder.isRecording else { break }
+                self.tripRecorder.recordSnapshot(readings: self.readings)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    private func stopRecordingTimer() {
+        recordingTask?.cancel()
+        recordingTask = nil
     }
 
     // MARK: - On-Demand Taramalar
@@ -260,11 +294,11 @@ final class TelemetryStore: ObservableObject {
         isScanningExpertise = true
         Task {
             let ids = SensorCatalog.allSensors
-                .filter { $0.category == .expertise || $0.id.hasPrefix("ecm_dpf_int_") || $0.id == "emm_total_starts" || $0.id == "emm_normal_starts" || $0.id == "emm_ss_starts" }
+                .filter { $0.category == .expertise || $0.id.hasPrefix("ecm_dpf_int_") || $0.id == "ecm_total_starts" || $0.id == "ecm_dpf_regen_ok_cnt" || $0.id == "ecm_dpf_regen_fail_cnt" || $0.id == "emm_total_starts" || $0.id == "emm_normal_starts" || $0.id == "emm_ss_starts" }
                 .map(\.id)
             let groups = SensorCatalog.pollGroups(for: ids)
             for group in groups {
-                let batch = await session.pollGroup(group)
+                let batch = await session.pollGroup(group, bypassCooldown: true)
                 applyReadings(batch)
             }
             self.lastExpertiseScanDate = Date()
@@ -306,6 +340,7 @@ final class TelemetryStore: ObservableObject {
             while !Task.isCancelled {
                 guard let session = self.session, self.connectionState.isConnected else { break }
 
+                let cycleStart = Date()
                 let groups = self.groupsForCurrentCycle(cycleIndex: cycleIndex)
                 for group in groups {
                     if Task.isCancelled { break }
@@ -315,12 +350,10 @@ final class TelemetryStore: ObservableObject {
                     }
                 }
 
-                // Periyodik kayıt örneği (1 Hz) ve log güncellemesi
-                if self.tripRecorder.isRecording,
-                   Date().timeIntervalSince(self.lastTripSampleDate) >= 1.0 {
-                    self.lastTripSampleDate = Date()
-                    self.tripRecorder.recordSnapshot(readings: self.readings)
-                }
+                let elapsedSec = max(0.001, Date().timeIntervalSince(cycleStart))
+                self.pollCycleMs = Int((elapsedSec * 1000.0).rounded())
+                self.pollRateHz = 1.0 / elapsedSec
+                self.skippedECUCount = await session.activeCooldownECUCount()
 
                 if cycleIndex % 4 == 0 {
                     self.obdLogs = await session.recentLogs()
@@ -342,70 +375,74 @@ final class TelemetryStore: ObservableObject {
 
         switch selectedTab {
         case .cockpit:
+            // Kokpit hızlı döngü: SADECE ECM (7E0) — normal sürüşte SIFIR CAN header değişimi!
             targetIDs.append(contentsOf: [
                 "ecm_rpm", "ecm_speed", "ecm_gear", "ecm_boost_abs", "ecm_boost_target",
-                "ecm_rail_press", "ecm_fuel_rate", "ecm_pedal_pos", "ecm_engine_load",
-                "abs_lat_g", "abs_long_g", "abs_steer_angle", "abs_brake_bar",
-                "eps_torque", "ecm_slope_pct"
+                "ecm_rail_press", "ecm_fuel_qty", "ecm_pedal_pos", "ecm_engine_load"
             ])
             if cycleIndex % 3 == 0 {
                 targetIDs.append(contentsOf: [
                     "ecm_coolant_temp", "ecm_oil_temp", "ecm_intake_temp", "ecm_atmo_press",
-                    "cluster_ambient_temp", "cluster_fuel_l2",
-                    "abs_wheel_fl", "abs_wheel_fr", "abs_wheel_rl", "abs_wheel_rr"
+                    "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press",
+                    "ecm_comb_mode", "ecm_dpf_state",
+                    "ecm_oil_soot_owe", "ecm_slope_pct"
                 ])
+            }
+            // Cluster (743) depo yakıtı ve dış sıcaklık yalnızca her 20 döngüde bir
+            if cycleIndex % 20 == 0 {
+                targetIDs.append(contentsOf: ["cluster_fuel_l2", "cluster_ambient_temp"])
             }
 
         case .analysis:
             switch analysisSection {
             case .overview:
                 targetIDs.append(contentsOf: [
-                    "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press", "ecm_dpf_regen_auth",
+                    "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press", "ecm_comb_mode", "ecm_dpf_state",
                     "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
-                    "emm_soc", "emm_voltage", "emm_current", "emm_alt_load", "emm_crank_min_v",
-                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_oil_soot_owe"
+                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_oil_soot_owe",
+                    "ecm_batt_voltage", "ecm_batt_soc", "ecm_batt_current", "ecm_alt_load", "ecm_alt_power_w", "ecm_battery_temp_est",
+                    "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "cluster_voltage",
+                    "emm_soc", "emm_voltage", "emm_current", "emm_alt_load", "emm_crank_min_v"
                 ])
             case .dpf:
                 targetIDs.append(contentsOf: [
                     "ecm_dpf_soot", "ecm_dpf_regen_rem_soot", "ecm_dpf_temp", "ecm_dpf_diff_press",
-                    "ecm_dpf_regen_auth", "ecm_nox_purge_active", "ecm_sox_purge_active",
+                    "ecm_comb_mode", "ecm_dpf_state",
                     "ecm_oil_soot_owe", "ecm_egr_cmd", "ecm_nox_mass", "ecm_nox_since_dpf"
                 ])
                 if cycleIndex % 6 == 0 {
                     targetIDs.append(contentsOf: [
-                        "ecm_dpf_int_1", "ecm_dpf_int_2", "ecm_dpf_int_10", "ecm_nox_purge_total"
+                        "ecm_dpf_int_1", "ecm_dpf_int_2", "ecm_dpf_int_10",
+                        "ecm_nox_purge_total", "ecm_dpf_regen_ok_cnt", "ecm_dpf_regen_fail_cnt"
                     ])
                 }
             case .injectors:
                 targetIDs.append(contentsOf: [
                     "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
-                    "ecm_rail_press", "ecm_rail_target", "ecm_rpm", "ecm_fuel_rate"
+                    "ecm_inj_bal_1", "ecm_inj_bal_2", "ecm_inj_bal_3", "ecm_inj_bal_4",
+                    "ecm_rail_press", "ecm_rail_target", "ecm_rpm", "ecm_fuel_qty"
                 ])
             case .battery:
                 targetIDs.append(contentsOf: [
+                    "ecm_batt_voltage", "ecm_batt_soc", "ecm_batt_current", "ecm_alt_load", "ecm_alt_power_w", "ecm_battery_temp_est",
+                    "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "bcm_battery_temp", "bcm_sleep_v",
+                    "cluster_voltage",
                     "emm_soc", "emm_voltage", "emm_current", "emm_alt_load",
                     "emm_crank_min_v", "emm_sleep_v", "emm_alt_power_w",
-                    "emm_battery_temp", "bcm_voltage", "cluster_voltage", "emm_ss_status"
+                    "emm_battery_temp", "emm_ss_status"
                 ])
                 if cycleIndex % 8 == 0 {
-                    targetIDs.append(contentsOf: ["emm_total_starts", "emm_normal_starts", "emm_ss_starts"])
+                    targetIDs.append(contentsOf: ["ecm_total_starts", "emm_total_starts", "emm_normal_starts", "emm_ss_starts"])
                 }
             }
 
         case .vehicle:
             switch vehicleSection {
-            case .tpmsPark:
+            case .park:
                 targetIDs.append(contentsOf: [
                     "park_closest", "park_sd", "park_si", "park_sgi", "park_sgd",
                     "emm_reverse_sw", "cluster_handbrake"
                 ])
-                if cycleIndex % 3 == 0 {
-                    targetIDs.append(contentsOf: [
-                        "bcm_tpms_p1", "bcm_tpms_p2", "bcm_tpms_p3", "bcm_tpms_p4",
-                        "bcm_tpms_t1", "bcm_tpms_t2", "bcm_tpms_t3", "bcm_tpms_t4",
-                        "bcm_tpms_batt_low1"
-                    ])
-                }
             case .climateWinter:
                 targetIDs.append(contentsOf: [
                     "caman_evap_temp", "caman_comp_watts",
@@ -418,7 +455,7 @@ final class TelemetryStore: ObservableObject {
                     "medianav_voltage", "medianav_gps_sats", "medianav_fm_signal"
                 ])
             case .dtc:
-                targetIDs.append(contentsOf: ["ecm_rpm", "emm_voltage"])
+                targetIDs.append(contentsOf: ["ecm_rpm", "ecm_batt_voltage"])
             }
 
         case .charts:
@@ -429,15 +466,14 @@ final class TelemetryStore: ObservableObject {
 
         case .sensors:
             if watchedSensorID == nil {
-                targetIDs.append(contentsOf: ["ecm_rpm", "ecm_speed", "ecm_coolant_temp", "emm_voltage"])
+                targetIDs.append(contentsOf: ["ecm_rpm", "ecm_speed", "ecm_coolant_temp", "ecm_batt_voltage"])
             }
         }
 
-        // Arka plan kritik gözcüler (her 4 döngüde bir DPF rejen, hararet, akü)
-        if cycleIndex % 4 == 1 {
+        // Arka plan kritik gözcüler (yalnızca ECM 7E0 — başka ECU'ya geçip hattı yavaşlatmaz)
+        if selectedTab != .cockpit && cycleIndex % 6 == 1 {
             targetIDs.append(contentsOf: [
-                "ecm_dpf_regen_auth", "ecm_dpf_temp", "ecm_dpf_soot",
-                "ecm_coolant_temp", "emm_voltage"
+                "ecm_comb_mode", "ecm_dpf_state", "ecm_dpf_temp", "ecm_dpf_soot", "ecm_coolant_temp"
             ])
         }
 
@@ -453,6 +489,23 @@ final class TelemetryStore: ObservableObject {
                 pts.removeFirst(pts.count - maxHistoryPoints)
             }
             history[item.sensorID] = pts
+        }
+
+        // 222806 (mg/strk) + RPM -> anlık saatlik yakıt tüketimi (L/h) türet (4 silindir 4 zamanlı dizel, 835 g/L)
+        if batch.contains(where: { $0.sensorID == "ecm_fuel_qty" || $0.sensorID == "ecm_rpm" }),
+           let qty = readings["ecm_fuel_qty"],
+           let rpm = readings["ecm_rpm"],
+           abs(qty.timestamp.timeIntervalSince(rpm.timestamp)) < 5.0 {
+            let lph = max(0.0, (qty.value * rpm.value * 120.0) / 835_000.0)
+            let synthTS = max(qty.timestamp, rpm.timestamp)
+            let synth = SensorReading(sensorID: "ecm_fuel_rate", value: lph, rawBytes: qty.rawBytes, timestamp: synthTS)
+            readings["ecm_fuel_rate"] = synth
+            var pts = history["ecm_fuel_rate"] ?? []
+            pts.append(TimeSeriesPoint(timestamp: synthTS, value: lph))
+            if pts.count > maxHistoryPoints {
+                pts.removeFirst(pts.count - maxHistoryPoints)
+            }
+            history["ecm_fuel_rate"] = pts
         }
 
         analysis = TelemetryAnalyzer.analyze(readings: readings)

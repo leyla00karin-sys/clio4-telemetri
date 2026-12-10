@@ -18,7 +18,7 @@ struct ChartsAndTripsView: View {
             switch self {
             case .turboRail: return ["ecm_boost_abs", "ecm_boost_target", "ecm_rail_press"]
             case .dpfExhaust: return ["ecm_dpf_temp", "ecm_dpf_soot", "ecm_dpf_diff_press"]
-            case .batteryCharge: return ["emm_voltage", "emm_current", "emm_alt_load"]
+            case .batteryCharge: return ["ecm_batt_voltage", "ecm_batt_current", "ecm_alt_load"]
             case .driving: return ["ecm_rpm", "ecm_speed", "ecm_pedal_pos"]
             }
         }
@@ -195,7 +195,7 @@ private struct TripDetailSheet: View {
                             MetricTile(title: "ORT HIZ", valueText: String(format: "%.0f", trip.summary.avgSpeedKmh), unit: "km/h")
                             MetricTile(title: "MAX DEVİR", valueText: String(format: "%.0f", trip.summary.maxRPM), unit: "rpm")
                             MetricTile(title: "MAX TURBO", valueText: String(format: "%+.2f", trip.summary.maxBoostRelativeBar), unit: "bar")
-                            MetricTile(title: "HARCANAN YAKIT", valueText: String(format: "%.2f", trip.summary.estimatedFuelLiters), unit: "L")
+                            MetricTile(title: "YAKIT", valueText: String(format: "%.2f", trip.summary.estimatedFuelLiters), unit: "L")
                         }
                     }
 

@@ -81,6 +81,7 @@ struct MetricTile: View {
     let unit: String
     var accent: Color = RSTheme.textPrimary
     var subtitle: String? = nil
+    var isStale: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -88,6 +89,7 @@ struct MetricTile: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(RSTheme.textSecondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 Text(valueText)
                     .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
@@ -105,6 +107,7 @@ struct MetricTile: View {
                     .font(.caption2)
                     .foregroundColor(RSTheme.textMuted)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
         }
         .padding(10)
@@ -113,6 +116,7 @@ struct MetricTile: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(RSTheme.bgElevated)
         )
+        .opacity(isStale ? 0.55 : 1.0)
     }
 }
 
@@ -146,6 +150,7 @@ struct ArcGaugeView: View {
     let formattedValue: String
     var accent: Color = RSTheme.rsYellow
     var redlineFraction: Double? = nil
+    var isStale: Bool = false
 
     private var progress: Double {
         guard maxValue > minValue else { return 0 }
@@ -191,6 +196,7 @@ struct ArcGaugeView: View {
             .padding(.horizontal, 12)
         }
         .aspectRatio(1, contentMode: .fit)
+        .opacity(isStale ? 0.55 : 1.0)
     }
 }
 

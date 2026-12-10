@@ -35,20 +35,32 @@ enum SensorCatalog {
             if grouped[key] == nil {
                 orderedKeys.append(key)
                 grouped[key] = [sensor]
-            } else {
+            } else if grouped[key]?.contains(where: { $0.id == sensor.id }) == false {
                 grouped[key]?.append(sensor)
             }
         }
 
-        return orderedKeys.compactMap { key in
-            guard let list = grouped[key], let first = list.first else { return nil }
-            return SensorPollGroup(
+        // Aynı ECU'ya giden istekleri ardışık sırala ki gereksiz ATSH/ATCRA CAN başlık değişimi yapılmasın
+        var ecuOrder: [ECUModule] = []
+        var groupsByECU: [ECUModule: [SensorPollGroup]] = [:]
+
+        for key in orderedKeys {
+            guard let list = grouped[key], let first = list.first else { continue }
+            let group = SensorPollGroup(
                 ecu: first.ecu,
                 modeAndPID: first.modeAndPID,
                 requiresFlowControl: first.requiresFlowControl,
                 sensors: list
             )
+            if groupsByECU[first.ecu] == nil {
+                ecuOrder.append(first.ecu)
+                groupsByECU[first.ecu] = [group]
+            } else {
+                groupsByECU[first.ecu]?.append(group)
+            }
         }
+
+        return ecuOrder.flatMap { groupsByECU[$0] ?? [] }
     }
 
     // MARK: - 18 EDC17C84 Doğrulanmış Temel Motor Sensörleri (7E0)
@@ -248,10 +260,10 @@ enum SensorCatalog {
         ),
         SensorDefinition(
             id: "ecm_dpf_diff_press",
-            name: "[ECM] DPF Fark Basıncı",
+            name: "[ECM] DPF Fark Basıncı (CSF)",
             shortName: "DPF Fark",
             ecu: .ecm,
-            modeAndPID: "222443",
+            modeAndPID: "222542",
             equation: "((A*256)+B)-32768",
             minValue: -20,
             maxValue: 500,
@@ -280,11 +292,11 @@ enum SensorCatalog {
         ),
         SensorDefinition(
             id: "ecm_pedal_pos",
-            name: "[ECM] Gaz Pedalı Pozisyonu",
+            name: "[ECM] Gaz Pedalı Pozisyonu (Kalibreli)",
             shortName: "Gaz %",
             ecu: .ecm,
-            modeAndPID: "22F449",
-            equation: "A/2.55",
+            modeAndPID: "22202E",
+            equation: "((A*256)+B)/8",
             minValue: 0,
             maxValue: 100,
             unit: "%",

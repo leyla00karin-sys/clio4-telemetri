@@ -64,6 +64,11 @@ struct RootTabView: View {
                         .font(.caption.weight(.bold))
                         .foregroundColor(.white)
                         .lineLimit(1)
+                    if store.connectionState.isConnected && store.pollCycleMs > 0 {
+                        Text("\(store.pollCycleMs)ms")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundColor(RSTheme.textMuted)
+                    }
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.bold))
                         .foregroundColor(RSTheme.textSecondary)

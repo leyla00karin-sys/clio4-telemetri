@@ -52,7 +52,7 @@ struct SensorsCatalogView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(RSTheme.textMuted)
-                TextField("Sensör, PID veya ECU ara (122 sensör)...", text: $searchText)
+                TextField("Sensör, PID veya ECU ara (\(SensorCatalog.allSensors.count) sensör)...", text: $searchText)
                     .font(.subheadline)
                     .foregroundColor(.white)
                     .autocorrectionDisabled()
@@ -75,8 +75,10 @@ struct SensorsCatalogView: View {
                     }
                     ForEach(ECUModule.allCases) { ecu in
                         let count = SensorCatalog.sensors(for: ecu).count
-                        ecuChip(title: "\(ecu.shortName) (\(count))", isSelected: selectedECU == ecu) {
-                            selectedECU = ecu
+                        if count > 0 {
+                            ecuChip(title: "\(ecu.shortName) (\(count))", isSelected: selectedECU == ecu) {
+                                selectedECU = ecu
+                            }
                         }
                     }
                 }

@@ -18,8 +18,8 @@ struct VehicleView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     switch store.vehicleSection {
-                    case .tpmsPark:
-                        tpmsAndParkSection
+                    case .park:
+                        parkRadarSection
                     case .climateWinter:
                         climateWinterSection
                     case .expertise:
@@ -35,61 +35,34 @@ struct VehicleView: View {
         .background(RSTheme.bgPrimary)
     }
 
-    // MARK: - 1. TPMS & Park Radarı
+    // MARK: - 1. Park Radarı
 
-    private var tpmsAndParkSection: some View {
-        let tpms = store.analysis.tpms
+    private var parkRadarSection: some View {
         let parkSD = store.readings["park_sd"]?.value
         let parkSI = store.readings["park_si"]?.value
         let parkSgI = store.readings["park_sgi"]?.value
         let parkSgD = store.readings["park_sgd"]?.value
         let closest = store.readings["park_closest"]?.value
-        let revActive = (store.readings["emm_reverse_sw"]?.value ?? 0) >= 0.5
+        let revVal = store.readings["emm_reverse_sw"]?.value
+        let revActive = (revVal ?? 0) >= 0.5
+        let hbVal = store.readings["cluster_handbrake"]?.value
+        let hbActive = (hbVal ?? 0) >= 0.5
+
+        let closestValid = closest != nil && (closest ?? 255) < 250
+        let closestColor: Color = {
+            guard let c = closest, c < 250 else { return RSTheme.textMuted }
+            if c < 45 { return RSTheme.dangerRed }
+            if c < 95 { return RSTheme.warnOrange }
+            return RSTheme.okGreen
+        }()
 
         return Group {
-            RSCard {
-                SectionHeaderRow(
-                    title: "LASTİK BASINÇ & SICAKLIK (TPMS)",
-                    icon: "circle.dotted.and.circle",
-                    trailingText: tpms.lowBatteryFlag ? "Pil Zayıf (L1)" : nil
-                )
-
-                HStack(spacing: 12) {
-                    VStack(spacing: 10) {
-                        tireBox(title: "ÖN SOL", p: tpms.pressuresBar[0], t: tpms.tempsC[0])
-                        tireBox(title: "ARKA SOL", p: tpms.pressuresBar[2], t: tpms.tempsC[2])
-                    }
-
-                    VStack(spacing: 6) {
-                        Image(systemName: "car.top.door.frontleft.open")
-                            .font(.system(size: 46))
-                            .foregroundColor(RSTheme.textMuted)
-                        if let fd = tpms.frontDeltaBar {
-                            Text(String(format: "Ön Δ %.2f", fd))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundColor(fd > 0.25 ? RSTheme.warnOrange : RSTheme.textSecondary)
-                        }
-                        if let rd = tpms.rearDeltaBar {
-                            Text(String(format: "Arka Δ %.2f", rd))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundColor(rd > 0.25 ? RSTheme.warnOrange : RSTheme.textSecondary)
-                        }
-                    }
-                    .frame(width: 78)
-
-                    VStack(spacing: 10) {
-                        tireBox(title: "ÖN SAĞ", p: tpms.pressuresBar[1], t: tpms.tempsC[1])
-                        tireBox(title: "ARKA SAĞ", p: tpms.pressuresBar[3], t: tpms.tempsC[3])
-                    }
-                }
-            }
-
             RSCard {
                 SectionHeaderRow(
                     title: "ARKA PARK SENSÖR RADARI (74E)",
                     icon: "sensor.tag.radiowaves.forward",
                     accent: revActive ? RSTheme.warnOrange : RSTheme.accentBlue,
-                    trailingText: revActive ? "GERİ VİTES AKTİF" : (closest.map { String(format: "En Yakın: %.0f cm", $0) })
+                    trailingText: revActive ? "GERİ VİTES" : (closestValid ? String(format: "En Yakın: %.0f cm", closest ?? 0) : nil)
                 )
 
                 HStack(spacing: 8) {
@@ -99,29 +72,31 @@ struct VehicleView: View {
                     parkBar(label: "Sağ Dış", cm: parkSgD)
                 }
             }
-        }
-    }
 
-    private func tireBox(title: String, p: Double?, t: Double?) -> some View {
-        let low = (p ?? 2.3) < 2.00 && (p ?? 0) > 0.2
-        return VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.caption2.weight(.bold))
-                .foregroundColor(RSTheme.textSecondary)
-            Text(p.map { String(format: "%.2f bar", $0) } ?? "—")
-                .font(.subheadline.weight(.bold).monospacedDigit())
-                .foregroundColor(low ? RSTheme.dangerRed : RSTheme.okGreen)
-            Text(t.map { String(format: "%.0f °C", $0) } ?? "— °C")
-                .font(.caption2.monospacedDigit())
-                .foregroundColor(RSTheme.textMuted)
+            RSCard {
+                SectionHeaderRow(title: "MANEVRA & PARK DURUMU", icon: "parkingsign.circle.fill")
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    MetricTile(
+                        title: "EN YAKIN",
+                        valueText: closestValid ? String(format: "%.0f", closest ?? 0) : "—",
+                        unit: closestValid ? "cm" : "",
+                        accent: closestColor
+                    )
+                    MetricTile(
+                        title: "GERİ VİTES",
+                        valueText: revVal != nil ? (revActive ? "AKTİF" : "KAPALI") : "—",
+                        unit: "",
+                        accent: revActive ? RSTheme.warnOrange : RSTheme.textSecondary
+                    )
+                    MetricTile(
+                        title: "EL FRENİ",
+                        valueText: hbVal != nil ? (hbActive ? "ÇEKİLİ" : "İNİK") : "—",
+                        unit: "",
+                        accent: hbActive ? RSTheme.rsYellow : RSTheme.okGreen
+                    )
+                }
+            }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(RSTheme.bgElevated))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(low ? RSTheme.dangerRed.opacity(0.6) : RSTheme.borderSubtle, lineWidth: 1)
-        )
     }
 
     private func parkBar(label: String, cm: Double?) -> some View {
@@ -159,13 +134,13 @@ struct VehicleView: View {
                 SectionHeaderRow(title: "MANUEL KLİMA (CAMAN 744)", icon: "snowflake", accent: RSTheme.accentBlue)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     MetricTile(
-                        title: "EVAPORATÖR PETEK",
+                        title: "EVAPORATÖR",
                         valueText: v("caman_evap_temp").map { String(format: "%.1f", $0) } ?? "—",
                         unit: "°C",
                         accent: RSTheme.accentBlue
                     )
                     MetricTile(
-                        title: "KOMPRESÖR GÜCÜ",
+                        title: "KOMPRESÖR",
                         valueText: v("caman_comp_watts").map { String(format: "%.0f", $0) } ?? "—",
                         unit: "W",
                         accent: (v("caman_comp_watts") ?? 0) > 100 ? RSTheme.rsYellow : .white
@@ -177,7 +152,7 @@ struct VehicleView: View {
                 SectionHeaderRow(title: "KIŞLIK ISITMA & SOĞUTMA FANLARI", icon: "thermometer.snowflake")
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     MetricTile(
-                        title: "PTC KALORİFER GÜCÜ",
+                        title: "PTC ISITICI",
                         valueText: v("ecm_ptc_watts").map { String(format: "%.0f", $0) } ?? "—",
                         unit: "W",
                         subtitle: v("ecm_ptc_stage").map { "Kademe: \(Int($0.rounded())) / 3" }
@@ -255,33 +230,33 @@ struct VehicleView: View {
                 SectionHeaderRow(title: "GÜVENLİK, ANAHTAR & BAKIM İZLERİ", icon: "key.radiowaves.forward")
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     MetricTile(
-                        title: "AİRBAG KAZA BAYRAĞI",
+                        title: "AİRBAG KAZA",
                         valueText: exp.airbagCrashFlag.map { $0 ? "KAYIT VAR" : "TEMİZ (0)" } ?? "—",
                         unit: "",
                         accent: exp.airbagCrashFlag == true ? RSTheme.dangerRed : RSTheme.okGreen
                     )
                     MetricTile(
-                        title: "TANIMLI KART SAYISI",
+                        title: "TANIMLI KART",
                         valueText: exp.keyCount.map { "\($0)" } ?? "—",
                         unit: "adet"
                     )
                     MetricTile(
-                        title: "1. KUMANDA BASIM",
+                        title: "1. KUMANDA",
                         valueText: exp.key1Presses.map { "\($0)" } ?? "—",
                         unit: ""
                     )
                     MetricTile(
-                        title: "2. KUMANDA BASIM",
+                        title: "2. KUMANDA",
                         valueText: exp.key2Presses.map { "\($0)" } ?? "—",
                         unit: ""
                     )
                     MetricTile(
-                        title: "SON ENJEKTÖR DEĞİŞİM",
+                        title: "ENJEKTÖR DEĞİŞİM",
                         valueText: exp.injectorChangeKm.map { String(format: "%.0f", $0) } ?? "—",
                         unit: "km"
                     )
                     MetricTile(
-                        title: "ARIZA SİLME SONRASI",
+                        title: "ARIZA SİLME",
                         valueText: exp.dtcClearedHours.map { String(format: "%.0f sa", $0) } ?? "—",
                         unit: exp.dtcClearedKm.map { String(format: "%.0f km", $0) } ?? ""
                     )
@@ -316,7 +291,7 @@ struct VehicleView: View {
                         } else {
                             Image(systemName: "waveform.path.ecg")
                         }
-                        Text(store.isScanningDTCs ? store.dtcScanProgressText : "11 Beyni Tara (Salt Okunur)")
+                        Text(store.isScanningDTCs ? store.dtcScanProgressText : "\(ECUModule.allCases.count) Beyni Tara (Salt Okunur)")
                             .font(.subheadline.weight(.bold))
                     }
                     .frame(maxWidth: .infinity)

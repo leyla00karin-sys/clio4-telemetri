@@ -8,6 +8,16 @@ actor ELM327Session {
     private var logs: [OBDLogEntry] = []
     private let maxLogEntries = 200
 
+    // Adaptive Failure Backoff: yanıt vermeyen PID/ECU'ların BLE hattını kilitlemesini engeller
+    private var groupFailureCount: [String: Int] = [:]
+    private var groupCooldownUntil: [String: Date] = [:]
+    private var ecuFailureCount: [ECUModule: Int] = [:]
+    private var ecuCooldownUntil: [ECUModule: Date] = [:]
+
+    private let groupFailureThreshold = 2
+    private let ecuFailureThreshold = 3
+    private let cooldownDuration: TimeInterval = 60.0
+
     init(transport: OBDTransport) {
         self.transport = transport
     }
@@ -18,6 +28,30 @@ actor ELM327Session {
 
     func clearLogs() {
         logs.removeAll()
+    }
+
+    func resetBackoff() {
+        groupFailureCount.removeAll()
+        groupCooldownUntil.removeAll()
+        ecuFailureCount.removeAll()
+        ecuCooldownUntil.removeAll()
+    }
+
+    func activeCooldownECUCount() -> Int {
+        let now = Date()
+        ecuCooldownUntil = ecuCooldownUntil.filter { $0.value > now }
+        return ecuCooldownUntil.count
+    }
+
+    func isGroupInCooldown(_ group: SensorPollGroup) -> Bool {
+        let now = Date()
+        if let until = ecuCooldownUntil[group.ecu], until > now {
+            return true
+        }
+        if let until = groupCooldownUntil[group.key], until > now {
+            return true
+        }
+        return false
     }
 
     /// Salt-okunur güvenlik kilidi: Yalnızca AT yapılandırma ve okuma servislerine (01, 03, 07, 0A, 19, 21, 22) izin verir.
@@ -41,17 +75,18 @@ actor ELM327Session {
     func initializeAdapter() async throws {
         activeECU = nil
         activeFlowControlKey = nil
+        resetBackoff()
 
         let initCommands: [(String, TimeInterval)] = [
             ("ATZ", 2.5),
-            ("ATE0", 1.5),
-            ("ATL0", 1.5),
-            ("ATS0", 1.5),
-            ("ATH0", 1.5),
-            ("ATSP6", 1.5),
-            ("ATAT1", 1.5),
-            ("ATST32", 1.5),
-            ("ATCAF1", 1.5)
+            ("ATE0", 1.2),
+            ("ATL0", 1.2),
+            ("ATS0", 1.2),
+            ("ATH0", 1.2),
+            ("ATSP6", 1.2),
+            ("ATAT1", 1.2),
+            ("ATST19", 1.2),
+            ("ATCAF1", 1.2)
         ]
 
         for (cmd, timeout) in initCommands {
@@ -59,12 +94,29 @@ actor ELM327Session {
         }
     }
 
-    func pollGroup(_ group: SensorPollGroup) async -> [SensorReading] {
+    func pollGroup(_ group: SensorPollGroup, bypassCooldown: Bool = false) async -> [SensorReading] {
+        let now = Date()
+        if !bypassCooldown {
+            if let ecuUntil = ecuCooldownUntil[group.ecu] {
+                if ecuUntil > now {
+                    return []
+                }
+                ecuCooldownUntil.removeValue(forKey: group.ecu)
+            }
+            if let groupUntil = groupCooldownUntil[group.key] {
+                if groupUntil > now {
+                    return []
+                }
+                groupCooldownUntil.removeValue(forKey: group.key)
+            }
+        }
+
         do {
             try await configureTarget(ecu: group.ecu, requiresFlowControl: group.requiresFlowControl)
-            let raw = try await sendGuarded(group.modeAndPID, timeout: 1.8)
+            let timeout: TimeInterval = group.requiresFlowControl ? 2.0 : 1.0
+            let raw = try await sendGuarded(group.modeAndPID, timeout: timeout)
             let payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: raw)
-            let now = Date()
+            let timestamp = Date()
             var readings: [SensorReading] = []
             readings.reserveCapacity(group.sensors.count)
 
@@ -75,14 +127,51 @@ actor ELM327Session {
                             sensorID: sensor.id,
                             value: value,
                             rawBytes: payload,
-                            timestamp: now
+                            timestamp: timestamp
                         )
                     )
                 }
             }
+
+            if readings.isEmpty {
+                recordFailure(for: group)
+            } else {
+                recordSuccess(for: group)
+            }
             return readings
         } catch {
+            recordFailure(for: group)
             return []
+        }
+    }
+
+    private func recordSuccess(for group: SensorPollGroup) {
+        groupFailureCount[group.key] = 0
+        groupCooldownUntil.removeValue(forKey: group.key)
+        ecuFailureCount[group.ecu] = 0
+        ecuCooldownUntil.removeValue(forKey: group.ecu)
+    }
+
+    private func recordFailure(for group: SensorPollGroup) {
+        let gCount = (groupFailureCount[group.key] ?? 0) + 1
+        if gCount >= groupFailureThreshold {
+            groupCooldownUntil[group.key] = Date().addingTimeInterval(cooldownDuration)
+            groupFailureCount[group.key] = 0
+            appendLog(direction: "SKIP", message: "\(group.ecu.shortName) \(group.modeAndPID) 60s beklemede")
+        } else {
+            groupFailureCount[group.key] = gCount
+        }
+
+        // ECM dışındaki modüller (örn. EMM 74D) 3 kez üst üste yanıt vermezse tüm ECU 60s soğumaya alınır
+        if group.ecu != .ecm {
+            let eCount = (ecuFailureCount[group.ecu] ?? 0) + 1
+            if eCount >= ecuFailureThreshold {
+                ecuCooldownUntil[group.ecu] = Date().addingTimeInterval(cooldownDuration)
+                ecuFailureCount[group.ecu] = 0
+                appendLog(direction: "SKIP", message: "\(group.ecu.shortName) (\(group.ecu.txHeader)) 60s atlanacak")
+            } else {
+                ecuFailureCount[group.ecu] = eCount
+            }
         }
     }
 
@@ -99,7 +188,7 @@ actor ELM327Session {
 
             do {
                 try await configureTarget(ecu: ecu, requiresFlowControl: true)
-                let udsRaw = try await sendGuarded("1902FF", timeout: 2.2)
+                let udsRaw = try await sendGuarded("1902FF", timeout: 2.0)
                 let udsEntries = try ISOTPParser.parseUDSDTCs(from: udsRaw, ecu: ecu)
                 found.append(contentsOf: udsEntries)
             } catch ISOTPError.noData {
@@ -112,13 +201,13 @@ actor ELM327Session {
 
             // Motor beyninde standart OBD Mod 03 (Onaylı) ve Mod 07 (Bekleyen) kontrolü
             if ecu == .ecm {
-                if let raw03 = try? await sendGuarded("03", timeout: 1.8),
+                if let raw03 = try? await sendGuarded("03", timeout: 2.0),
                    let obd03 = try? ISOTPParser.parseOBDDTCs(from: raw03, isPending: false, ecu: .ecm) {
                     for item in obd03 where !found.contains(where: { $0.code == item.code }) {
                         found.append(item)
                     }
                 }
-                if let raw07 = try? await sendGuarded("07", timeout: 1.8),
+                if let raw07 = try? await sendGuarded("07", timeout: 2.0),
                    let obd07 = try? ISOTPParser.parseOBDDTCs(from: raw07, isPending: true, ecu: .ecm) {
                     for item in obd07 where !found.contains(where: { $0.code == item.code }) {
                         found.append(item)
@@ -150,8 +239,8 @@ actor ELM327Session {
 
     private func configureTarget(ecu: ECUModule, requiresFlowControl: Bool) async throws {
         if activeECU != ecu {
-            _ = try await sendGuarded("ATSH\(ecu.txHeader)", timeout: 1.2)
-            _ = try await sendGuarded("ATCRA\(ecu.rxHeader)", timeout: 1.2)
+            _ = try await sendGuarded("ATSH\(ecu.txHeader)", timeout: 1.0)
+            _ = try await sendGuarded("ATCRA\(ecu.rxHeader)", timeout: 1.0)
             activeECU = ecu
         }
 

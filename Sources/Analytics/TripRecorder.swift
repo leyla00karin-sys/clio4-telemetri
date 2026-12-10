@@ -9,6 +9,7 @@ final class TripRecorder: ObservableObject {
     private var startedAt: Date?
     private var isDemoSession: Bool = false
     private var activeSamples: [TripSample] = []
+    private var lastRecordedTimestamps: [String: Date] = [:]
 
     private let tripsDirectory: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -27,18 +28,33 @@ final class TripRecorder: ObservableObject {
         startedAt = Date()
         isDemoSession = isDemo
         activeSamples.removeAll()
+        lastRecordedTimestamps.removeAll()
         elapsedSeconds = 0
         sampleCount = 0
         isRecording = true
     }
 
-    func recordSnapshot(readings: [String: SensorReading]) {
+    /// Yalnızca taze (son `maxFreshnessSeconds` saniye içinde ve bir önceki örnekten sonra güncellenmiş)
+    /// sensör değerlerini kaydeder; bayat/eski önbellek değerlerini CSV satırlarında tekrarlamaz.
+    func recordSnapshot(readings: [String: SensorReading], maxFreshnessSeconds: TimeInterval = 3.0) {
         guard isRecording, let started = startedAt else { return }
         let now = Date()
-        let numericMap = readings.mapValues(\.value)
-        activeSamples.append(TripSample(timestamp: now, values: numericMap))
-        sampleCount = activeSamples.count
         elapsedSeconds = now.timeIntervalSince(started)
+
+        var freshValues: [String: Double] = [:]
+        for (sensorID, reading) in readings {
+            let age = now.timeIntervalSince(reading.timestamp)
+            guard age <= maxFreshnessSeconds else { continue }
+            if let prevTS = lastRecordedTimestamps[sensorID], reading.timestamp <= prevTS {
+                continue
+            }
+            freshValues[sensorID] = reading.value
+            lastRecordedTimestamps[sensorID] = reading.timestamp
+        }
+
+        guard !freshValues.isEmpty else { return }
+        activeSamples.append(TripSample(timestamp: now, values: freshValues))
+        sampleCount = activeSamples.count
     }
 
     @discardableResult
@@ -46,6 +62,7 @@ final class TripRecorder: ObservableObject {
         guard isRecording, let started = startedAt else { return nil }
         let ended = Date()
         isRecording = false
+        lastRecordedTimestamps.removeAll()
 
         guard !activeSamples.isEmpty else {
             elapsedSeconds = 0
@@ -136,7 +153,9 @@ final class TripRecorder: ObservableObject {
         let coolants = samples.compactMap { $0.values["ecm_coolant_temp"] }
         let oils = samples.compactMap { $0.values["ecm_oil_temp"] }
         let soots = samples.compactMap { $0.values["ecm_dpf_soot"] }
-        let volts = samples.compactMap { $0.values["emm_voltage"] }
+        let volts = samples.compactMap {
+            $0.values["emm_voltage"] ?? $0.values["ecm_batt_voltage"] ?? $0.values["bcm_voltage"] ?? $0.values["cluster_voltage"]
+        }
 
         var maxRelBoost = 0.0
         for s in samples {
@@ -146,8 +165,15 @@ final class TripRecorder: ObservableObject {
             }
         }
 
-        let regenHappened = samples.contains {
-            ($0.values["ecm_dpf_regen_auth"] ?? 0) >= 0.5 || ($0.values["ecm_dpf_temp"] ?? 0) > 530
+        let regenHappened = samples.contains { sample in
+            let temp = sample.values["ecm_dpf_temp"]
+            let combMode = sample.values["ecm_comb_mode"].map { Int($0.rounded()) }
+            let dpfState = sample.values["ecm_dpf_state"].map { Int($0.rounded()) }
+            let activeFlag = (combMode == 2 || combMode == 3 || dpfState == 32 || dpfState == 56)
+            if activeFlag && (temp == nil || (temp ?? 0) > 350) {
+                return true
+            }
+            return (temp ?? 0) > 530
         }
 
         var fuelLiters = 0.0

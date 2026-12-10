@@ -58,14 +58,9 @@ struct BatteryHealthReport {
     let sleepV: Double?
     let crankVerdict: String
     let crankSeverity: AlertSeverity
-}
-
-struct TPMSReport {
-    let pressuresBar: [Double?] // L1..L4
-    let tempsC: [Double?]       // L1..L4
-    let frontDeltaBar: Double?
-    let rearDeltaBar: Double?
-    let lowBatteryFlag: Bool
+    let batterySourceLabel: String
+    let fallbackVoltageV: Double?
+    let fallbackBatteryTempC: Double?
 }
 
 struct OdometerExpertiseReport {
@@ -97,7 +92,6 @@ struct VehicleAnalysisReport {
     let dpf: DPFHealthReport
     let injectors: InjectorHealthReport
     let battery: BatteryHealthReport
-    let tpms: TPMSReport
     let expertise: OdometerExpertiseReport
 }
 
@@ -109,7 +103,6 @@ enum TelemetryAnalyzer {
         var dpfScore = 100
         var injScore = 100
         var batScore = 100
-        var tpmsScore = 100
         var engineScore = 100
 
         // 1. Türetilmiş Sürüş & Turbo Metrikleri
@@ -133,8 +126,14 @@ enum TelemetryAnalyzer {
         }
 
         let speed = val("ecm_speed") ?? 0
-        let fuelLh = val("ecm_fuel_rate")
-        let instantL100 = (fuelLh != nil && speed > 5.0) ? min(35.0, (fuelLh! * 100.0) / speed) : nil
+        let derivedFuelLh: Double? = {
+            if let mgStrk = val("ecm_fuel_qty"), let rpm = val("ecm_rpm") {
+                return (mgStrk * rpm * 120.0) / 835_000.0
+            }
+            return nil
+        }()
+        let fuelLh = val("ecm_fuel_rate") ?? derivedFuelLh
+        let instantL100 = (fuelLh != nil && speed > 3.0) ? min(35.0, (fuelLh! * 100.0) / speed) : nil
 
         let wheels = [val("abs_wheel_fl"), val("abs_wheel_fr"), val("abs_wheel_rl"), val("abs_wheel_rr")].compactMap { $0 }
         let wheelSpread = wheels.count == 4 ? ((wheels.max() ?? 0) - (wheels.min() ?? 0)) : nil
@@ -162,15 +161,19 @@ enum TelemetryAnalyzer {
             ))
         }
 
-        // 2. DPF & Emisyon Analizi
+        // 2. DPF & Emisyon Analizi (EDC17C84 gerçek aktif durum DID'leri: 222056 & 22254F)
         let soot = val("ecm_dpf_soot")
         let sootPct = soot.map { min(100.0, max(0.0, ($0 / 35.0) * 100.0)) }
         let dpfTemp = val("ecm_dpf_temp")
         let dpfDiff = val("ecm_dpf_diff_press")
-        let regenFlag = (val("ecm_dpf_regen_auth") ?? 0) >= 0.5
-        let isRegenActive = regenFlag || ((dpfTemp ?? 0) > 530)
-        let isNoxActive = (val("ecm_nox_purge_active") ?? 0) >= 0.5
-        let isSoxActive = (val("ecm_sox_purge_active") ?? 0) >= 0.5
+        let combMode = val("ecm_comb_mode").map { Int($0.rounded()) }
+        let dpfState = val("ecm_dpf_state").map { Int($0.rounded()) }
+        let combRegen = (combMode == 2 || combMode == 3)
+        let stateRegen = (dpfState == 32 || dpfState == 56)
+        // Soğuk motorda yanlış pozitif rejen uyarısını önlemek için egzoz sıcaklığı fiziksel olarak > 350 °C olmalı
+        let isRegenActive = ((combRegen || stateRegen) && (dpfTemp == nil || (dpfTemp ?? 0) > 350)) || ((dpfTemp ?? 0) > 530)
+        let isNoxActive = (combMode == 5)
+        let isSoxActive = (combMode == 6)
         let oilSoot = val("ecm_oil_soot_owe")
 
         let oilVerdict: String
@@ -288,15 +291,61 @@ enum TelemetryAnalyzer {
             severity: injSeverity
         )
 
-        // 4. Akü & EMM Enerji Analizi
-        let soc = val("emm_soc")
+        // 4. Akü & Şarj Enerji Analizi (Fallback sırası: EMM 74D -> ECM 7E0 / BCM 745 T4_VS -> Cluster 743)
+        let emmSoc = val("emm_soc")
         let emmV = val("emm_voltage")
-        let amps = val("emm_current")
-        let altLoad = val("emm_alt_load")
-        let altW = val("emm_alt_power_w")
+        let emmAmps = val("emm_current")
+        let emmAltLoad = val("emm_alt_load")
+        let emmAltW = val("emm_alt_power_w")
         let crankV = val("emm_crank_min_v")
-        let sleepV = val("emm_sleep_v")
+        let emmSleepV = val("emm_sleep_v")
 
+        let ecmV = val("ecm_batt_voltage")
+        let ecmSoc = val("ecm_batt_soc")
+        let ecmAmps = val("ecm_batt_current")
+        let ecmAltLoad = val("ecm_alt_load")
+        let ecmAltW = val("ecm_alt_power_w")
+
+        let bcmV = val("bcm_voltage")
+        let bcmSoc = val("bcm_soc")
+        let bcmAmps = val("bcm_batt_current")
+        let bcmAltLoad = val("bcm_alt_load")
+        let bcmSleepV = val("bcm_sleep_v")
+        let clusterV = val("cluster_voltage")
+
+        let hasEMM = emmV != nil || emmSoc != nil || emmAmps != nil
+        let hasECM = ecmV != nil || ecmSoc != nil || ecmAmps != nil || ecmAltLoad != nil
+        let hasRichBCM = bcmSoc != nil || bcmAmps != nil || bcmAltLoad != nil || bcmSleepV != nil
+
+        let soc = emmSoc ?? ecmSoc ?? bcmSoc
+        let amps = emmAmps ?? ecmAmps ?? bcmAmps
+        let altLoad = emmAltLoad ?? ecmAltLoad ?? bcmAltLoad
+        let altW = emmAltW ?? ecmAltW
+        let sleepV = emmSleepV ?? bcmSleepV
+        let primaryV = emmV ?? ecmV ?? (hasRichBCM ? bcmV : nil)
+        let fallbackVoltageV = ecmV ?? bcmV ?? clusterV
+        let fallbackBatteryTempC = val("emm_battery_temp") ?? val("bcm_battery_temp") ?? val("ecm_battery_temp_est")
+
+        let batterySourceLabel: String
+        if hasEMM {
+            batterySourceLabel = "EMM (74D)"
+        } else if hasECM && (hasRichBCM || bcmV != nil) {
+            batterySourceLabel = "ECM (7E0) + BCM (745)"
+        } else if hasECM {
+            batterySourceLabel = "ECM (7E0)"
+        } else if hasRichBCM {
+            batterySourceLabel = "BCM (745)"
+        } else if bcmV != nil {
+            batterySourceLabel = "BCM (745) Yedek"
+        } else if clusterV != nil {
+            batterySourceLabel = "Gösterge (743) Yedek"
+        } else if val("ecm_battery_temp_est") != nil {
+            batterySourceLabel = "ECM (7E0) Yedek"
+        } else {
+            batterySourceLabel = "EMM (74D) — Yanıt Bekleniyor"
+        }
+
+        let effectiveVoltage = primaryV ?? fallbackVoltageV
         let crankVerdict: String
         let crankSeverity: AlertSeverity
         if let cv = crankV {
@@ -320,6 +369,18 @@ enum TelemetryAnalyzer {
                 crankVerdict = "Güçlü Marş"
                 crankSeverity = .info
             }
+        } else if let fv = effectiveVoltage {
+            if fv < 11.8 {
+                crankVerdict = "Düşük Akü Voltajı"
+                crankSeverity = .warning
+                batScore -= 15
+            } else if fv >= 13.4 {
+                crankVerdict = hasECM || hasRichBCM ? "Şarj Aktif" : "Şarj Aktif (Yedek Kaynak)"
+                crankSeverity = .info
+            } else {
+                crankVerdict = hasECM || hasRichBCM ? "Normal Voltaj" : "Normal Voltaj (Yedek Kaynak)"
+                crankSeverity = .info
+            }
         } else {
             crankVerdict = "Veri Bekleniyor"
             crankSeverity = .info
@@ -330,58 +391,20 @@ enum TelemetryAnalyzer {
 
         let batteryReport = BatteryHealthReport(
             socPercent: soc,
-            voltageV: emmV,
+            voltageV: primaryV,
             currentAmps: amps,
             altLoadPercent: altLoad,
             altMechanicalWatts: altW,
             crankMinV: crankV,
             sleepV: sleepV,
             crankVerdict: crankVerdict,
-            crankSeverity: crankSeverity
+            crankSeverity: crankSeverity,
+            batterySourceLabel: batterySourceLabel,
+            fallbackVoltageV: fallbackVoltageV,
+            fallbackBatteryTempC: fallbackBatteryTempC
         )
 
-        // 5. TPMS Analizi
-        let pVals = [val("bcm_tpms_p1"), val("bcm_tpms_p2"), val("bcm_tpms_p3"), val("bcm_tpms_p4")]
-        let tVals = [val("bcm_tpms_t1"), val("bcm_tpms_t2"), val("bcm_tpms_t3"), val("bcm_tpms_t4")]
-        let frontDelta = (pVals[0] != nil && pVals[1] != nil) ? abs(pVals[0]! - pVals[1]!) : nil
-        let rearDelta = (pVals[2] != nil && pVals[3] != nil) ? abs(pVals[2]! - pVals[3]!) : nil
-        let tpmsLowBatt = (val("bcm_tpms_batt_low1") ?? 0) >= 0.5
-
-        let tireNames = ["Ön Sol", "Ön Sağ", "Arka Sol", "Arka Sağ"]
-        for (idx, pOpt) in pVals.enumerated() {
-            if let p = pOpt, p > 0.2, p < 2.00 {
-                tpmsScore -= 20
-                alerts.append(VehicleAlert(
-                    id: "tpms_low_\(idx)",
-                    severity: p < 1.80 ? .critical : .warning,
-                    title: "\(tireNames[idx]) Lastik Basıncı Düşük",
-                    detail: String(format: "Okunan basınç: %.2f bar (Önerilen: 2.2–2.4 bar).", p),
-                    advice: "En yakın istasyonda soğuk lastik basıncını tamamlayın ve kaçak kontrolü yapın.",
-                    category: .tpms
-                ))
-            }
-        }
-        if tpmsLowBatt {
-            tpmsScore -= 10
-            alerts.append(VehicleAlert(
-                id: "tpms_batt_1",
-                severity: .info,
-                title: "TPMS Sibop Pili Zayıf (Lastik 1)",
-                detail: "BCM modülü Ön Sol TPMS sensör pili için zayıf sinyali raporluyor.",
-                advice: "Bir sonraki lastik değişiminde TPMS sensörü değişimi planlanabilir.",
-                category: .tpms
-            ))
-        }
-
-        let tpmsReport = TPMSReport(
-            pressuresBar: pVals,
-            tempsC: tVals,
-            frontDeltaBar: frontDelta,
-            rearDeltaBar: rearDelta,
-            lowBatteryFlag: tpmsLowBatt
-        )
-
-        // 6. Ekspertiz & KM Tutarlılık Analizi
+        // 5. Ekspertiz & KM Tutarlılık Analizi
         let cKm = val("cluster_km")
         let extKm = val("cluster_ext_km")
         let absKm = val("abs_km")
@@ -447,8 +470,7 @@ enum TelemetryAnalyzer {
             SubsystemScore(id: "engine", name: "Motor & Turbo", score: max(0, engineScore), statusText: engineScore >= 85 ? "İyi" : "Dikkat"),
             SubsystemScore(id: "dpf", name: "DPF & Yağ", score: max(0, dpfScore), statusText: isRegenActive ? "Rejen Aktif" : (dpfScore >= 80 ? "Temiz" : "Bakım")),
             SubsystemScore(id: "inj", name: "Enjektör (ZFC)", score: max(0, injScore), statusText: injScore >= 85 ? "Dengeli" : "Sapma"),
-            SubsystemScore(id: "bat", name: "Akü & Şarj", score: max(0, batScore), statusText: batScore >= 85 ? "Sağlıklı" : "Zayıf"),
-            SubsystemScore(id: "tpms", name: "Lastik (TPMS)", score: max(0, tpmsScore), statusText: tpmsScore >= 85 ? "Normal" : "Basınç")
+            SubsystemScore(id: "bat", name: "Akü & Şarj", score: max(0, batScore), statusText: batScore >= 85 ? "Sağlıklı" : "Zayıf")
         ]
 
         let overall = max(0, min(100, Int((Double(scores.map(\.score).reduce(0, +)) / Double(scores.count)).rounded())))
@@ -466,7 +488,6 @@ enum TelemetryAnalyzer {
             dpf: dpfReport,
             injectors: injReport,
             battery: batteryReport,
-            tpms: tpmsReport,
             expertise: expertiseReport
         )
     }

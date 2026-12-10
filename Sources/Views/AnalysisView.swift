@@ -157,7 +157,7 @@ struct AnalysisView: View {
                             Capsule().fill(RSTheme.bgElevated)
                             Capsule()
                                 .fill(sootPct > 0.72 ? RSTheme.warnOrange : RSTheme.okGreen)
-                                .frame(width: geo.size.width * min(1, max(0, sootPct)))
+                                .frame(width: geo.size.width * min(1.0, max(0.0, sootPct)))
                         }
                     }
                     .frame(height: 10)
@@ -165,7 +165,7 @@ struct AnalysisView: View {
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     MetricTile(
-                        title: "EGZOZ (DPF ÖNÜ)",
+                        title: "EGZOZ °C",
                         valueText: dpf.exhaustTempC.map { String(format: "%.0f", $0) } ?? "—",
                         unit: "°C",
                         accent: (dpf.exhaustTempC ?? 0) > 520 ? RSTheme.warnOrange : .white
@@ -177,7 +177,7 @@ struct AnalysisView: View {
                         accent: (dpf.diffPressureMbar ?? 0) > 120 ? RSTheme.warnOrange : RSTheme.accentBlue
                     )
                     MetricTile(
-                        title: "YAĞ KURUM (OWE)",
+                        title: "YAĞ KURUM",
                         valueText: dpf.oilSootPercent.map { String(format: "%.1f", $0) } ?? "—",
                         unit: "%",
                         accent: (dpf.oilSootPercent ?? 0) > 5.0 ? RSTheme.dangerRed : RSTheme.okGreen,
@@ -242,7 +242,7 @@ struct AnalysisView: View {
                 }
 
                 Chart(cylData, id: \.0) { item in
-                    RuleMark(y: .value("Sıfır", 0))
+                    RuleMark(y: .value("Sıfır", 0.0))
                         .foregroundStyle(Color.white.opacity(0.25))
                     BarMark(
                         x: .value("Silindir", item.0),
@@ -251,7 +251,7 @@ struct AnalysisView: View {
                     .foregroundStyle(abs(item.1) > 50 ? RSTheme.dangerRed : (abs(item.1) > 28 ? RSTheme.warnOrange : RSTheme.okGreen))
                     .cornerRadius(6)
                 }
-                .chartYScale(domain: -100...100)
+                .chartYScale(domain: -100.0...100.0)
                 .frame(height: 190)
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
@@ -273,16 +273,28 @@ struct AnalysisView: View {
 
     private var batterySection: some View {
         let bat = store.analysis.battery
-        let totalStarts = store.readings["emm_total_starts"]?.value
+        let totalStarts = store.readings["emm_total_starts"]?.value ?? store.readings["ecm_total_starts"]?.value
         let normalStarts = store.readings["emm_normal_starts"]?.value
         let ssStarts = store.readings["emm_ss_starts"]?.value
+
+        let isFallbackOnly = bat.voltageV == nil
+            && bat.socPercent == nil
+            && bat.currentAmps == nil
+            && bat.crankMinV == nil
+            && bat.sleepV == nil
+            && bat.altLoadPercent == nil
+            && (bat.fallbackVoltageV != nil || bat.fallbackBatteryTempC != nil)
+
+        let displayVoltage = bat.voltageV ?? bat.fallbackVoltageV
+        let showFallbackNote = bat.voltageV == nil && (bat.fallbackVoltageV != nil || bat.fallbackBatteryTempC != nil)
 
         return Group {
             RSCard {
                 SectionHeaderRow(
-                    title: "AKÜ & ALTERNATÖR (EMM 74D)",
+                    title: "AKÜ & ŞARJ YÖNETİMİ",
                     icon: "battery.100.bolt",
-                    accent: RSTheme.color(for: bat.crankSeverity)
+                    accent: RSTheme.color(for: bat.crankSeverity),
+                    trailingText: bat.batterySourceLabel
                 )
 
                 HStack {
@@ -292,55 +304,101 @@ struct AnalysisView: View {
                         Text(amps >= 0 ? String(format: "Şarj: +%.1f A", amps) : String(format: "Deşarj: %.1f A", amps))
                             .font(.caption.weight(.bold).monospacedDigit())
                             .foregroundColor(amps >= 0 ? RSTheme.okGreen : RSTheme.warnOrange)
+                    } else if let tempC = bat.fallbackBatteryTempC {
+                        Text(String(format: "Akü: %.0f °C", tempC))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundColor(RSTheme.textSecondary)
                     }
                 }
 
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    MetricTile(
-                        title: "DOLULUK (SOC)",
-                        valueText: bat.socPercent.map { String(format: "%.1f", $0) } ?? "—",
-                        unit: "%",
-                        accent: (bat.socPercent ?? 85) < 75 ? RSTheme.warnOrange : RSTheme.okGreen
-                    )
-                    MetricTile(
-                        title: "EMM VOLTAJ",
-                        valueText: bat.voltageV.map { String(format: "%.2f", $0) } ?? "—",
-                        unit: "V",
-                        accent: RSTheme.rsYellow
-                    )
-                    MetricTile(
-                        title: "AKÜ AKIMI",
-                        valueText: bat.currentAmps.map { String(format: "%+.1f", $0) } ?? "—",
-                        unit: "A",
-                        accent: (bat.currentAmps ?? 0) >= 0 ? RSTheme.okGreen : RSTheme.warnOrange
-                    )
-                    MetricTile(
-                        title: "SON MARŞ MİN V",
-                        valueText: bat.crankMinV.map { String(format: "%.2f", $0) } ?? "—",
-                        unit: "V",
-                        accent: RSTheme.color(for: bat.crankSeverity)
-                    )
-                    MetricTile(
-                        title: "UYKU VOLTAJI",
-                        valueText: bat.sleepV.map { String(format: "%.2f", $0) } ?? "—",
-                        unit: "V"
-                    )
-                    MetricTile(
-                        title: "ALT. YÜK / GÜÇ",
-                        valueText: bat.altLoadPercent.map { String(format: "%.0f%%", $0) } ?? "—",
-                        unit: bat.altMechanicalWatts.map { String(format: "%.0fW", $0) } ?? ""
-                    )
+                if showFallbackNote {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.caption)
+                            .foregroundColor(RSTheme.accentBlue)
+                        Text("EMM (74D) modülünden yanıt alınamadı; sistem voltajı \(bat.batterySourceLabel) üzerinden gösteriliyor.")
+                            .font(.caption2)
+                            .foregroundColor(RSTheme.textSecondary)
+                    }
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(RSTheme.accentBlue.opacity(0.10)))
+                }
+
+                if isFallbackOnly {
+                    batteryFallbackGrid(bat: bat)
+                } else {
+                    batteryFullGrid(bat: bat, displayVoltage: displayVoltage)
                 }
             }
 
-            RSCard {
-                SectionHeaderRow(title: "MARŞ & START-STOP İSTATİSTİĞİ", icon: "arrow.triangle.2.circlepath")
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    MetricTile(title: "TOPLAM MARŞ", valueText: totalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
-                    MetricTile(title: "NORMAL MARŞ", valueText: normalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
-                    MetricTile(title: "START&STOP", valueText: ssStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+            if !isFallbackOnly || totalStarts != nil || normalStarts != nil || ssStarts != nil {
+                RSCard {
+                    SectionHeaderRow(title: "MARŞ & START-STOP İSTATİSTİĞİ", icon: "arrow.triangle.2.circlepath")
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        MetricTile(title: "TOPLAM MARŞ", valueText: totalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                        MetricTile(title: "NORMAL MARŞ", valueText: normalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                        MetricTile(title: "START&STOP", valueText: ssStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                    }
                 }
             }
+        }
+    }
+
+    private func batteryFallbackGrid(bat: BatteryHealthReport) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+            MetricTile(
+                title: "SİSTEM VOLTAJ",
+                valueText: bat.fallbackVoltageV.map { String(format: "%.2f", $0) } ?? "—",
+                unit: "V",
+                accent: RSTheme.rsYellow,
+                subtitle: bat.batterySourceLabel
+            )
+            MetricTile(
+                title: "AKÜ SICAKLIK",
+                valueText: bat.fallbackBatteryTempC.map { String(format: "%.1f", $0) } ?? "—",
+                unit: "°C",
+                accent: RSTheme.accentBlue
+            )
+        }
+    }
+
+    private func batteryFullGrid(bat: BatteryHealthReport, displayVoltage: Double?) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+            MetricTile(
+                title: "DOLULUK (SOC)",
+                valueText: bat.socPercent.map { String(format: "%.1f", $0) } ?? "—",
+                unit: "%",
+                accent: (bat.socPercent ?? 85) < 75 ? RSTheme.warnOrange : RSTheme.okGreen
+            )
+            MetricTile(
+                title: bat.voltageV != nil ? "AKÜ VOLTAJ" : "SİSTEM V",
+                valueText: displayVoltage.map { String(format: "%.2f", $0) } ?? "—",
+                unit: "V",
+                accent: RSTheme.rsYellow
+            )
+            MetricTile(
+                title: "AKÜ AKIMI",
+                valueText: bat.currentAmps.map { String(format: "%+.1f", $0) } ?? "—",
+                unit: "A",
+                accent: (bat.currentAmps ?? 0) >= 0 ? RSTheme.okGreen : RSTheme.warnOrange
+            )
+            MetricTile(
+                title: "MARŞ MİN V",
+                valueText: bat.crankMinV.map { String(format: "%.2f", $0) } ?? "—",
+                unit: "V",
+                accent: RSTheme.color(for: bat.crankSeverity)
+            )
+            MetricTile(
+                title: "UYKU VOLTAJ",
+                valueText: bat.sleepV.map { String(format: "%.2f", $0) } ?? "—",
+                unit: "V"
+            )
+            MetricTile(
+                title: "ALT. YÜK",
+                valueText: bat.altLoadPercent.map { String(format: "%.0f%%", $0) } ?? "—",
+                unit: bat.altMechanicalWatts.map { String(format: "%.0fW", $0) } ?? ""
+            )
         }
     }
 }

@@ -8,6 +8,10 @@ struct CockpitView: View {
         store.readings[id]?.value
     }
 
+    private func isStale(_ id: String, maxAge: TimeInterval = 8.0) -> Bool {
+        store.readings[id] != nil && store.isReadingStale(id, maxAge: maxAge)
+    }
+
     private var gearText: String {
         guard let raw = val("ecm_gear") else { return "—" }
         let g = Int(raw.rounded())
@@ -26,7 +30,7 @@ struct CockpitView: View {
                 primaryGaugesCard
                 boostAndFuelCard
                 thermalStripCard
-                chassisDynamicsCard
+                dpfStatusCard
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -99,7 +103,8 @@ struct CockpitView: View {
                     unit: "RPM",
                     formattedValue: val("ecm_rpm") != nil ? String(format: "%.0f", rpm) : "—",
                     accent: RSTheme.rsYellow,
-                    redlineFraction: 4500.0 / 5500.0
+                    redlineFraction: 4500.0 / 5500.0,
+                    isStale: isStale("ecm_rpm")
                 )
 
                 VStack(spacing: 6) {
@@ -114,10 +119,12 @@ struct CockpitView: View {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(RSTheme.bgElevated)
                         )
+                        .opacity(isStale("ecm_gear") ? 0.55 : 1.0)
                     if let slope = val("ecm_slope_pct") {
                         Text(String(format: "Eğim %+.0f%%", slope))
                             .font(.caption2.monospacedDigit())
                             .foregroundColor(RSTheme.textSecondary)
+                            .opacity(isStale("ecm_slope_pct") ? 0.55 : 1.0)
                     }
                 }
 
@@ -128,7 +135,8 @@ struct CockpitView: View {
                     maxValue: 200,
                     unit: "km/h",
                     formattedValue: val("ecm_speed") != nil ? String(format: "%.0f", speed) : "—",
-                    accent: RSTheme.accentBlue
+                    accent: RSTheme.accentBlue,
+                    isStale: isStale("ecm_speed")
                 )
             }
         }
@@ -178,26 +186,30 @@ struct CockpitView: View {
                 }
                 .frame(height: 10)
             }
+            .opacity(isStale("ecm_boost_abs") ? 0.55 : 1.0)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 MetricTile(
                     title: "RAIL BASINCI",
                     valueText: rail.map { String(format: "%.0f", $0) } ?? "—",
                     unit: "bar",
-                    accent: RSTheme.accentBlue
+                    accent: RSTheme.accentBlue,
+                    isStale: isStale("ecm_rail_press")
                 )
                 MetricTile(
-                    title: "ANLIK TÜKETİM",
+                    title: "TÜKETİM",
                     valueText: l100.map { String(format: "%.1f", $0) } ?? (fuelLh.map { String(format: "%.2f", $0) } ?? "—"),
                     unit: l100 != nil ? "L/100" : "L/h",
                     accent: RSTheme.okGreen,
-                    subtitle: fuelLh.map { String(format: "%.2f L/saat", $0) }
+                    subtitle: fuelLh.map { String(format: "%.2f L/saat", $0) },
+                    isStale: isStale("ecm_fuel_rate")
                 )
                 MetricTile(
                     title: "DEPO (L2)",
                     valueText: tankL.map { String(format: "%.1f", $0) } ?? "—",
                     unit: "L",
-                    accent: (tankL ?? 20) < 7 ? RSTheme.warnOrange : .white
+                    accent: (tankL ?? 20) < 7 ? RSTheme.warnOrange : .white,
+                    isStale: isStale("cluster_fuel_l2", maxAge: 45.0)
                 )
             }
         }
@@ -216,74 +228,103 @@ struct CockpitView: View {
                     title: "HARARET",
                     valueText: coolant.map { String(format: "%.0f", $0) } ?? "—",
                     unit: "°C",
-                    accent: (coolant ?? 80) > 100 ? RSTheme.dangerRed : RSTheme.okGreen
+                    accent: (coolant ?? 80) > 100 ? RSTheme.dangerRed : RSTheme.okGreen,
+                    isStale: isStale("ecm_coolant_temp", maxAge: 15.0)
                 )
                 MetricTile(
                     title: "YAĞ °C",
                     valueText: oil.map { String(format: "%.0f", $0) } ?? "—",
                     unit: "°C",
-                    accent: (oil ?? 90) > 120 ? RSTheme.warnOrange : RSTheme.rsYellow
+                    accent: (oil ?? 90) > 120 ? RSTheme.warnOrange : RSTheme.rsYellow,
+                    isStale: isStale("ecm_oil_temp", maxAge: 15.0)
                 )
                 MetricTile(
                     title: "EMME",
                     valueText: intake.map { String(format: "%.0f", $0) } ?? "—",
                     unit: "°C",
-                    accent: RSTheme.accentBlue
+                    accent: RSTheme.accentBlue,
+                    isStale: isStale("ecm_intake_temp", maxAge: 15.0)
                 )
                 MetricTile(
                     title: "DIŞ HAVA",
                     valueText: ambient.map { String(format: "%.0f", $0) } ?? "—",
-                    unit: "°C"
+                    unit: "°C",
+                    isStale: isStale("cluster_ambient_temp", maxAge: 45.0)
                 )
             }
         }
     }
 
-    private var chassisDynamicsCard: some View {
-        let latG = val("abs_lat_g") ?? 0
-        let longMS2 = val("abs_long_g") ?? 0
-        let steer = val("abs_steer_angle")
-        let epsTq = val("eps_torque")
-        let brakeBar = val("abs_brake_bar")
+    private var dpfStatusCard: some View {
+        let dpf = store.analysis.dpf
+        let sootPct = (dpf.sootPercent ?? 0) / 100.0
 
         return RSCard {
-            SectionHeaderRow(title: "ŞASİ & DİNAMİK (ABS/EPS)", icon: "steeringwheel")
-            HStack(spacing: 14) {
-                VStack(spacing: 4) {
-                    GForceRadarView(latG: latG, longMS2: longMS2)
-                        .frame(width: 96, height: 96)
-                    Text(String(format: "Lat %+.2fg", latG))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundColor(RSTheme.textSecondary)
-                }
+            SectionHeaderRow(
+                title: "DPF PARTİKÜL FİLTRESİ",
+                icon: "aqi.medium",
+                accent: dpf.isRegenActive ? RSTheme.warnOrange : RSTheme.rsYellow
+            )
 
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        MetricTile(
-                            title: "DİREKSİYON",
-                            valueText: steer.map { String(format: "%+.0f", $0) } ?? "—",
-                            unit: "°"
-                        )
-                        MetricTile(
-                            title: "EPS TORK",
-                            valueText: epsTq.map { String(format: "%+.1f", $0) } ?? "—",
-                            unit: "Nm"
-                        )
-                    }
-                    HStack(spacing: 8) {
-                        MetricTile(
-                            title: "FREN BASINCI",
-                            valueText: brakeBar.map { String(format: "%.0f", $0) } ?? "—",
-                            unit: "bar",
-                            accent: (brakeBar ?? 0) > 5 ? RSTheme.dangerRed : .white
-                        )
-                        MetricTile(
-                            title: "HIZ FARKI (4x)",
-                            valueText: store.analysis.wheelSpeedSpreadKmh.map { String(format: "%.1f", $0) } ?? "—",
-                            unit: "km/h"
-                        )
+            HStack(spacing: 8) {
+                StatusPill(
+                    text: dpf.isRegenActive ? "REJEN AKTİF" : "Normal Sürüş",
+                    color: dpf.isRegenActive ? RSTheme.warnOrange : RSTheme.okGreen
+                )
+                StatusPill(
+                    text: dpf.isNoxPurgeActive ? "NOx Purge Aktif" : "NOx Beklemede",
+                    color: dpf.isNoxPurgeActive ? RSTheme.accentBlue : RSTheme.textMuted
+                )
+                if dpf.isSoxPurgeActive {
+                    StatusPill(text: "SOx Temizlik", color: RSTheme.warnOrange)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Kurum Doluluğu")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(RSTheme.textSecondary)
+                    Spacer()
+                    Text(dpf.sootGrams.map { String(format: "%.2f g (%%%.0f)", $0, dpf.sootPercent ?? 0) } ?? "—")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundColor(.white)
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(RSTheme.bgElevated)
+                        Capsule()
+                            .fill(sootPct > 0.72 ? RSTheme.warnOrange : RSTheme.okGreen)
+                            .frame(width: geo.size.width * min(1.0, max(0.0, sootPct)))
                     }
                 }
+                .frame(height: 9)
+            }
+            .opacity(isStale("ecm_dpf_soot", maxAge: 15.0) ? 0.55 : 1.0)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                MetricTile(
+                    title: "EGZOZ °C",
+                    valueText: dpf.exhaustTempC.map { String(format: "%.0f", $0) } ?? "—",
+                    unit: "°C",
+                    accent: (dpf.exhaustTempC ?? 0) > 520 ? RSTheme.warnOrange : .white,
+                    isStale: isStale("ecm_dpf_temp", maxAge: 15.0)
+                )
+                MetricTile(
+                    title: "FARK BASINCI",
+                    valueText: dpf.diffPressureMbar.map { String(format: "%.0f", $0) } ?? "—",
+                    unit: "mbar",
+                    accent: (dpf.diffPressureMbar ?? 0) > 120 ? RSTheme.warnOrange : RSTheme.accentBlue,
+                    isStale: isStale("ecm_dpf_diff_press", maxAge: 15.0)
+                )
+                MetricTile(
+                    title: "YAĞ KURUM",
+                    valueText: dpf.oilSootPercent.map { String(format: "%.1f", $0) } ?? "—",
+                    unit: "%",
+                    accent: (dpf.oilSootPercent ?? 0) > 5.0 ? RSTheme.dangerRed : RSTheme.okGreen,
+                    subtitle: dpf.oilVerdict,
+                    isStale: isStale("ecm_oil_soot_owe", maxAge: 30.0)
+                )
             }
         }
     }

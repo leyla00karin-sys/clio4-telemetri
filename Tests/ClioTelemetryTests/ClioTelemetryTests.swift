@@ -1,30 +1,119 @@
 import XCTest
 @testable import ClioTelemetry
 
+private final class MockBackoffTransport: OBDTransport {
+    var transportName: String { "MockBackoff" }
+    var isConnected: Bool = true
+    var nonATCommandCount: Int = 0
+    var failMode: Bool = true
+
+    func sendCommand(_ command: String, timeout: TimeInterval) async throws -> String {
+        let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if cmd.hasPrefix("AT") {
+            return "OK\r>"
+        }
+        nonATCommandCount += 1
+        if failMode {
+            return "NO DATA\r>"
+        }
+        if cmd == "222002" {
+            return "6220020C80\r>"
+        }
+        return "NO DATA\r>"
+    }
+
+    func disconnect() async {
+        isConnected = false
+    }
+}
+
 final class ClioTelemetryTests: XCTestCase {
     func testAllCatalogSensorsExistAndFormulasCompile() throws {
-        XCTAssertEqual(SensorCatalog.allSensors.count, 122)
+        XCTAssertEqual(SensorCatalog.allSensors.count, 133)
 
-        // 50 byte'lık sentetik payload üzerinde tüm sensör formülleri hatasız değerlendirilmeli
-        let dummyBytes = [UInt8](repeating: 0x3C, count: 52)
-        for sensor in SensorCatalog.allSensors {
-            XCTAssertNoThrow(
-                try FormulaEvaluator.shared.evaluate(sensor.equation, bytes: dummyBytes),
-                "Formül hata verdi: \(sensor.id) -> \(sensor.equation)"
-            )
+        let uniqueIDs = Set(SensorCatalog.allSensors.map(\.id))
+        XCTAssertEqual(uniqueIDs.count, SensorCatalog.allSensors.count)
+
+        // TPMS tamamen kaldırılmış olmalı
+        XCTAssertTrue(SensorCatalog.allSensors.filter { $0.id.lowercased().contains("tpms") }.isEmpty)
+
+        // Sınır byte değerleriyle 52 byte'lık payload üzerinde tüm 133 formül hatasız ve sonlu değer üretmeli
+        for fill: UInt8 in [0x00, 0x3C, 0x7F, 0x80, 0xFF] {
+            let dummyBytes = [UInt8](repeating: fill, count: 52)
+            for sensor in SensorCatalog.allSensors {
+                let value = try FormulaEvaluator.shared.evaluate(sensor.equation, bytes: dummyBytes)
+                XCTAssertFalse(value.isNaN, "NaN sonucu: \(sensor.id)")
+                XCTAssertFalse(value.isInfinite, "Inf sonucu: \(sensor.id)")
+            }
         }
+    }
+
+    func testVerifiedECUAuditPIDsAndFormulas() throws {
+        // DPF Fark Basıncı: 222542 -> ((A*256)+B)-32768 (mbar)
+        let dpfDiff = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_dpf_diff_press"))
+        XCTAssertEqual(dpfDiff.modeAndPID, "222542")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(dpfDiff.equation, bytes: [0x80, 0x2A]), 42.0, accuracy: 0.01)
+
+        // Kalibreli Gaz Pedalı: 22202E -> ((A*256)+B)/8 (0..100%)
+        let pedal = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_pedal_pos"))
+        XCTAssertEqual(pedal.modeAndPID, "22202E")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(pedal.equation, bytes: [0x00, 0x00]), 0.0, accuracy: 0.01)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(pedal.equation, bytes: [0x03, 0x20]), 100.0, accuracy: 0.01)
+
+        // Yol Eğimi: 2225BD -> (A*0.5)-50 (raw 96 -> -2.0%, raw 100 -> 0.0%)
+        let slope = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_slope_pct"))
+        XCTAssertEqual(slope.modeAndPID, "2225BD")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(slope.equation, bytes: [96]), -2.0, accuracy: 0.01)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(slope.equation, bytes: [100]), 0.0, accuracy: 0.01)
+
+        // Gerçek Yanma Modu & DPF Durumu: 222056 & 22254F
+        let combMode = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_comb_mode"))
+        XCTAssertEqual(combMode.modeAndPID, "222056")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(combMode.equation, bytes: [0xF3]), 3.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(combMode.equation, bytes: [0x15]), 5.0, accuracy: 0.001)
+
+        let dpfState = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_dpf_state"))
+        XCTAssertEqual(dpfState.modeAndPID, "22254F")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(dpfState.equation, bytes: [32]), 32.0, accuracy: 0.001)
+
+        // Enjeksiyon Miktarı: 222806 -> ((A*256)+B)*0.01 (mg/strk)
+        let fuelQty = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_fuel_qty"))
+        XCTAssertEqual(fuelQty.modeAndPID, "222806")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(fuelQty.equation, bytes: [0x01, 0xC2]), 4.50, accuracy: 0.01)
+
+        // Pilot-1 ZFC ateşleme sırası (1-3-4-2): FD06, FD09, FD07, FD08
+        XCTAssertEqual(SensorCatalog.sensor(id: "ecm_zfc_1")?.modeAndPID, "22FD06")
+        XCTAssertEqual(SensorCatalog.sensor(id: "ecm_zfc_2")?.modeAndPID, "22FD09")
+        XCTAssertEqual(SensorCatalog.sensor(id: "ecm_zfc_3")?.modeAndPID, "22FD07")
+        XCTAssertEqual(SensorCatalog.sensor(id: "ecm_zfc_4")?.modeAndPID, "22FD08")
+
+        // FBC Canlı Yakıt Dengeleme: 22FD38..3B -> ((SIGNED(A)*256)+B)/100 (mg/hub)
+        let fbc1 = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_inj_bal_1"))
+        XCTAssertEqual(fbc1.modeAndPID, "22FD38")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(fbc1.equation, bytes: [0x00, 0xFA]), 2.50, accuracy: 0.01)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(fbc1.equation, bytes: [0xFF, 0x6A]), -1.50, accuracy: 0.01)
+
+        // Ph2 ECM & BCM Akü/Şarj DID'leri
+        let ecmV = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_batt_voltage"))
+        XCTAssertEqual(ecmV.modeAndPID, "222005")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(ecmV.equation, bytes: [0x05, 0x9C]), 14.36, accuracy: 0.01)
+
+        let bcmAmps = try XCTUnwrap(SensorCatalog.sensor(id: "bcm_batt_current"))
+        XCTAssertEqual(bcmAmps.modeAndPID, "226002")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(bcmAmps.equation, bytes: [0xFF, 0x9C]), -10.0, accuracy: 0.05)
+
+        // CAMAN Evaporatör: 2121 -> (A*0.4)-40
+        let evap = try XCTUnwrap(SensorCatalog.sensor(id: "caman_evap_temp"))
+        XCTAssertEqual(evap.modeAndPID, "2121")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(evap.equation, bytes: [114]), 5.6, accuracy: 0.05)
     }
 
     func testEMM2134MultiFrameDecoding() throws {
         // 44 byte EMM 2134 payload: X/Y (23,24), AC/AD (28,29), AE/AF (30,31), AL/AM (37,38)
         var payload = [UInt8](repeating: 0, count: 44)
-        // Akım = +15.0 A -> (15 + 200) / 0.01 = 21500 = 0x53FC
         payload[23] = 0x53; payload[24] = 0xFC
-        // Uyku V = 12.60 V -> (12.60 - 11.5) / 0.001 = 1100 = 0x044C
         payload[28] = 0x04; payload[29] = 0x4C
-        // Marş Min V = 10.50 V -> 10500 = 0x2904
         payload[30] = 0x29; payload[31] = 0x04
-        // Alt Güç = 850 W = 0x0352
         payload[37] = 0x03; payload[38] = 0x52
 
         let amps = try FormulaEvaluator.shared.evaluate("(((X*256)+Y)*0.01)-200", bytes: payload)
@@ -39,8 +128,8 @@ final class ClioTelemetryTests: XCTestCase {
     }
 
     func testSignedZFCAndBitMaskFormulas() throws {
-        // Negatif 16-bit ZFC: -10.0 us -> raw = -25 -> 0xFFE7
-        let zfc = try FormulaEvaluator.shared.evaluate("((SIGNED(A)*256)+B)*0.4", bytes: [0xFF, 0xE7])
+        // Negatif 16-bit Pilot-1 ZFC: -10.0 us -> raw = -25 -> 0xFFE7
+        let zfc = try FormulaEvaluator.shared.evaluate("((SIGNED(A)*256)+B)/2.5", bytes: [0xFF, 0xE7])
         XCTAssertEqual(zfc, -10.0, accuracy: 0.05)
 
         // Airbag Kaza Bayrağı: Bit 5 (0x20) -> 1, diğer bitler 0xDF -> 0
@@ -55,6 +144,17 @@ final class ClioTelemetryTests: XCTestCase {
             bytes: [0x20, 0xBE, 0x7A, 0x80]
         )
         XCTAssertEqual(absKm, 124832.0, accuracy: 0.1)
+    }
+
+    func testPollGroupsGroupByECUAndDeduplicate() {
+        let groups = SensorCatalog.pollGroups(for: [
+            "ecm_rpm", "cluster_fuel_l2", "ecm_speed", "ecm_rpm", "cluster_ambient_temp"
+        ])
+        XCTAssertEqual(groups.count, 4)
+        XCTAssertEqual(groups[0].ecu, .ecm)
+        XCTAssertEqual(groups[1].ecu, .ecm)
+        XCTAssertEqual(groups[2].ecu, .cluster)
+        XCTAssertEqual(groups[3].ecu, .cluster)
     }
 
     func testISOTPParserMultiFrameAndErrors() throws {
@@ -73,15 +173,20 @@ final class ClioTelemetryTests: XCTestCase {
     func testReadOnlyCommandGuard() {
         XCTAssertTrue(ELM327Session.isAllowedCommand("ATZ"))
         XCTAssertTrue(ELM327Session.isAllowedCommand("ATSH7E0"))
+        XCTAssertTrue(ELM327Session.isAllowedCommand("ATST19"))
         XCTAssertTrue(ELM327Session.isAllowedCommand("22242C"))
         XCTAssertTrue(ELM327Session.isAllowedCommand("2134"))
         XCTAssertTrue(ELM327Session.isAllowedCommand("1902FF"))
         XCTAssertTrue(ELM327Session.isAllowedCommand("03"))
+        XCTAssertTrue(ELM327Session.isAllowedCommand("07"))
 
-        // Yazma / silme / reset / güvenlik komutları engellenmeli
+        // Yazma / silme / reset / güvenlik / oturum açma komutları engellenmeli
+        XCTAssertFalse(ELM327Session.isAllowedCommand(""))
         XCTAssertFalse(ELM327Session.isAllowedCommand("04"))
+        XCTAssertFalse(ELM327Session.isAllowedCommand("1003"))
         XCTAssertFalse(ELM327Session.isAllowedCommand("14FFFFFF"))
         XCTAssertFalse(ELM327Session.isAllowedCommand("2E220100"))
+        XCTAssertFalse(ELM327Session.isAllowedCommand("3101FF00"))
         XCTAssertFalse(ELM327Session.isAllowedCommand("3B078001"))
         XCTAssertFalse(ELM327Session.isAllowedCommand("2701"))
         XCTAssertFalse(ELM327Session.isAllowedCommand("1103"))
@@ -95,22 +200,154 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertTrue(entries[0].statusFlags.contains(.confirmed))
     }
 
-    func testTelemetryAnalyzerDetectsCriticalConditions() {
+    func testTelemetryAnalyzerColdStartNoFalseRegenAndCriticalDetection() {
         let now = Date()
-        let readings: [String: SensorReading] = [
+
+        // 1. Soğuk motor (42°C egzoz): yetki bayrakları 1 olsa bile rejen/NOx/SOx kesinlikle false olmalı
+        let coldReadings: [String: SensorReading] = [
             "ecm_dpf_regen_auth": SensorReading(sensorID: "ecm_dpf_regen_auth", value: 1, rawBytes: [1], timestamp: now),
+            "ecm_nox_purge_active": SensorReading(sensorID: "ecm_nox_purge_active", value: 1, rawBytes: [1], timestamp: now),
+            "ecm_sox_purge_active": SensorReading(sensorID: "ecm_sox_purge_active", value: 1, rawBytes: [1], timestamp: now),
+            "ecm_comb_mode": SensorReading(sensorID: "ecm_comb_mode", value: 1, rawBytes: [1], timestamp: now),
+            "ecm_dpf_state": SensorReading(sensorID: "ecm_dpf_state", value: 0, rawBytes: [0], timestamp: now),
+            "ecm_dpf_temp": SensorReading(sensorID: "ecm_dpf_temp", value: 42.0, rawBytes: [], timestamp: now)
+        ]
+        let coldReport = TelemetryAnalyzer.analyze(readings: coldReadings)
+        XCTAssertFalse(coldReport.dpf.isRegenActive)
+        XCTAssertFalse(coldReport.dpf.isNoxPurgeActive)
+        XCTAssertFalse(coldReport.dpf.isSoxPurgeActive)
+        XCTAssertEqual(coldReport.subsystemScores.count, 4)
+
+        // 2. Gerçek aktif rejen + kritik ZFC / akü / KM uyuşmazlığı
+        let criticalReadings: [String: SensorReading] = [
+            "ecm_comb_mode": SensorReading(sensorID: "ecm_comb_mode", value: 3, rawBytes: [3], timestamp: now),
+            "ecm_dpf_state": SensorReading(sensorID: "ecm_dpf_state", value: 32, rawBytes: [32], timestamp: now),
             "ecm_dpf_temp": SensorReading(sensorID: "ecm_dpf_temp", value: 620, rawBytes: [], timestamp: now),
             "ecm_zfc_3": SensorReading(sensorID: "ecm_zfc_3", value: 68.0, rawBytes: [], timestamp: now),
             "emm_crank_min_v": SensorReading(sensorID: "emm_crank_min_v", value: 9.2, rawBytes: [], timestamp: now),
             "cluster_km": SensorReading(sensorID: "cluster_km", value: 120000, rawBytes: [], timestamp: now),
-            "abs_km": SensorReading(sensorID: "abs_km", value: 135000, rawBytes: [], timestamp: now)
+            "abs_km": SensorReading(sensorID: "abs_km", value: 135000, rawBytes: [], timestamp: now),
+            "ecm_fuel_qty": SensorReading(sensorID: "ecm_fuel_qty", value: 12.0, rawBytes: [], timestamp: now),
+            "ecm_rpm": SensorReading(sensorID: "ecm_rpm", value: 2000.0, rawBytes: [], timestamp: now),
+            "ecm_speed": SensorReading(sensorID: "ecm_speed", value: 80.0, rawBytes: [], timestamp: now)
         ]
-
-        let report = TelemetryAnalyzer.analyze(readings: readings)
+        let report = TelemetryAnalyzer.analyze(readings: criticalReadings)
         XCTAssertTrue(report.dpf.isRegenActive)
         XCTAssertEqual(report.injectors.severity, .critical)
         XCTAssertEqual(report.battery.crankSeverity, .critical)
         XCTAssertEqual(report.expertise.severity, .critical)
         XCTAssertTrue(report.overallScore < 85)
+        XCTAssertNotNil(report.instantLPer100Km)
+
+        // 3. NOx & SOx aktif yanma modları
+        let noxReport = TelemetryAnalyzer.analyze(readings: [
+            "ecm_comb_mode": SensorReading(sensorID: "ecm_comb_mode", value: 5, rawBytes: [5], timestamp: now)
+        ])
+        XCTAssertTrue(noxReport.dpf.isNoxPurgeActive)
+        XCTAssertFalse(noxReport.dpf.isRegenActive)
+
+        let soxReport = TelemetryAnalyzer.analyze(readings: [
+            "ecm_comb_mode": SensorReading(sensorID: "ecm_comb_mode", value: 6, rawBytes: [6], timestamp: now)
+        ])
+        XCTAssertTrue(soxReport.dpf.isSoxPurgeActive)
+        XCTAssertFalse(soxReport.dpf.isRegenActive)
+    }
+
+    func testBatteryFallbackChainWhenEMMMissing() {
+        let now = Date()
+
+        // Yalnızca BCM voltaj + sıcaklık varsa yedek kaynak kullanılmalı
+        let bcmFallback = TelemetryAnalyzer.analyze(readings: [
+            "bcm_voltage": SensorReading(sensorID: "bcm_voltage", value: 14.25, rawBytes: [], timestamp: now),
+            "bcm_battery_temp": SensorReading(sensorID: "bcm_battery_temp", value: 19.0, rawBytes: [], timestamp: now)
+        ])
+        XCTAssertNil(bcmFallback.battery.voltageV)
+        XCTAssertEqual(bcmFallback.battery.fallbackVoltageV ?? -1, 14.25, accuracy: 0.01)
+        XCTAssertEqual(bcmFallback.battery.fallbackBatteryTempC ?? -99, 19.0, accuracy: 0.01)
+        XCTAssertEqual(bcmFallback.battery.batterySourceLabel, "BCM (745) Yedek")
+
+        // Ph2 ECM 7E0 enerji DID'leri varsa EMM olmadan tam akü verisi doldurulmalı
+        let ecmBattery = TelemetryAnalyzer.analyze(readings: [
+            "ecm_batt_voltage": SensorReading(sensorID: "ecm_batt_voltage", value: 14.36, rawBytes: [], timestamp: now),
+            "ecm_batt_soc": SensorReading(sensorID: "ecm_batt_soc", value: 88.0, rawBytes: [], timestamp: now),
+            "ecm_batt_current": SensorReading(sensorID: "ecm_batt_current", value: 12.5, rawBytes: [], timestamp: now)
+        ])
+        XCTAssertEqual(ecmBattery.battery.voltageV ?? -1, 14.36, accuracy: 0.01)
+        XCTAssertEqual(ecmBattery.battery.socPercent ?? -1, 88.0, accuracy: 0.01)
+        XCTAssertEqual(ecmBattery.battery.currentAmps ?? -99, 12.5, accuracy: 0.01)
+        XCTAssertEqual(ecmBattery.battery.batterySourceLabel, "ECM (7E0)")
+    }
+
+    func testAdaptiveFailureBackoff() async throws {
+        let transport = MockBackoffTransport()
+        let session = ELM327Session(transport: transport)
+
+        let ecmGroup = try XCTUnwrap(SensorCatalog.pollGroups(for: ["ecm_rpm"]).first)
+        let emmGroups = SensorCatalog.pollGroups(for: ["emm_voltage", "emm_soc", "emm_alt_load", "emm_ss_status"])
+        XCTAssertEqual(emmGroups.count, 4)
+
+        // ECM grubu 2 kez üst üste başarısız olunca grup soğumaya girer, ancak ECM ECU soğumasına girmez
+        _ = await session.pollGroup(ecmGroup)
+        _ = await session.pollGroup(ecmGroup)
+        let ecmGroupCooldown = await session.isGroupInCooldown(ecmGroup)
+        XCTAssertTrue(ecmGroupCooldown)
+        let countBeforeSkip = transport.nonATCommandCount
+        _ = await session.pollGroup(ecmGroup)
+        XCTAssertEqual(transport.nonATCommandCount, countBeforeSkip)
+        let ecuCooldownAfterECM = await session.activeCooldownECUCount()
+        XCTAssertEqual(ecuCooldownAfterECM, 0)
+
+        // Non-ECM (EMM 74D) 3 kez üst üste başarısız olunca tüm EMM ECU 60s soğumaya alınır
+        _ = await session.pollGroup(emmGroups[0])
+        _ = await session.pollGroup(emmGroups[1])
+        _ = await session.pollGroup(emmGroups[2])
+        let ecuCooldownAfterEMM = await session.activeCooldownECUCount()
+        XCTAssertEqual(ecuCooldownAfterEMM, 1)
+        let fourthInCooldown = await session.isGroupInCooldown(emmGroups[3])
+        XCTAssertTrue(fourthInCooldown)
+
+        // bypassCooldown: true iken yine de sorgu gönderilebilir
+        let countBeforeBypass = transport.nonATCommandCount
+        _ = await session.pollGroup(emmGroups[3], bypassCooldown: true)
+        XCTAssertEqual(transport.nonATCommandCount, countBeforeBypass + 1)
+
+        await session.resetBackoff()
+        let afterReset = await session.activeCooldownECUCount()
+        XCTAssertEqual(afterReset, 0)
+    }
+
+    func testTripRecorderFreshnessSkipsStaleAndUnchangedReadings() throws {
+        let recorder = TripRecorder()
+        recorder.startRecording(isDemo: true)
+
+        let now = Date()
+        let staleTS = now.addingTimeInterval(-10.0)
+        var readings: [String: SensorReading] = [
+            "ecm_rpm": SensorReading(sensorID: "ecm_rpm", value: 840.0, rawBytes: [], timestamp: now),
+            "abs_brake_bar": SensorReading(sensorID: "abs_brake_bar", value: 31.0, rawBytes: [], timestamp: staleTS)
+        ]
+
+        // İlk örnek: yalnızca taze ecm_rpm kaydedilmeli, 10s bayat abs_brake_bar atlanmalı
+        recorder.recordSnapshot(readings: readings, maxFreshnessSeconds: 3.0)
+        XCTAssertEqual(recorder.sampleCount, 1)
+
+        // Aynı timestamp'lerle ikinci çağrı: önbellek tekrarı yapmamalı
+        recorder.recordSnapshot(readings: readings, maxFreshnessSeconds: 3.0)
+        XCTAssertEqual(recorder.sampleCount, 1)
+
+        // Yeni timestamp ile güncellenen ecm_rpm kaydedilmeli
+        readings["ecm_rpm"] = SensorReading(sensorID: "ecm_rpm", value: 920.0, rawBytes: [], timestamp: now.addingTimeInterval(0.5))
+        recorder.recordSnapshot(readings: readings, maxFreshnessSeconds: 3.0)
+        XCTAssertEqual(recorder.sampleCount, 2)
+
+        let session = try XCTUnwrap(recorder.stopRecording())
+        defer { recorder.deleteTrip(session) }
+
+        XCTAssertEqual(session.samples.count, 2)
+        XCTAssertNil(session.samples[0].values["abs_brake_bar"])
+        let csv = session.toCSV()
+        XCTAssertFalse(csv.lowercased().contains("tpms"))
+        XCTAssertTrue(csv.contains("ecm_comb_mode"))
+        XCTAssertTrue(csv.contains("ecm_fuel_qty"))
     }
 }

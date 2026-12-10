@@ -51,11 +51,11 @@ struct TripSession: Identifiable, Codable, Hashable {
     func toCSV() -> String {
         let preferredColumns: [String] = [
             "ecm_rpm", "ecm_speed", "ecm_gear", "ecm_coolant_temp", "ecm_oil_temp",
-            "ecm_boost_abs", "ecm_atmo_press", "ecm_rail_press", "ecm_fuel_rate",
+            "ecm_boost_abs", "ecm_atmo_press", "ecm_rail_press", "ecm_fuel_qty", "ecm_fuel_rate",
             "ecm_pedal_pos", "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press",
-            "ecm_dpf_regen_auth", "emm_voltage", "emm_current", "emm_soc", "emm_alt_load",
-            "abs_lat_g", "abs_long_g", "abs_steer_angle", "bcm_tpms_p1", "bcm_tpms_p2",
-            "bcm_tpms_p3", "bcm_tpms_p4"
+            "ecm_comb_mode", "ecm_dpf_state", "ecm_oil_soot_owe", "ecm_slope_pct",
+            "ecm_batt_voltage", "ecm_batt_soc", "ecm_batt_current", "ecm_alt_load",
+            "bcm_voltage", "cluster_voltage", "cluster_fuel_l2", "cluster_ambient_temp"
         ]
         var extraKeys = Set<String>()
         for sample in samples {

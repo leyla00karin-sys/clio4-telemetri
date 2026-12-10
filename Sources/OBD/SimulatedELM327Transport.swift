@@ -10,10 +10,10 @@ enum DemoScenario: String, CaseIterable, Identifiable {
 
     var subtitleTR: String {
         switch self {
-        case .normalDriving: return "Şehir içi / otoyol dinamik devir, turbo ve G-kuvveti"
+        case .normalDriving: return "Şehir içi / otoyol dinamik devir, turbo ve DPF"
         case .dpfRegen: return "610°C egzoz, düşen kurum, çalışan fan ve rejen uyarısı"
         case .parkingAndBattery: return "Geri vites park radarı + alternatör şarj/deşarj döngüsü"
-        case .warningDemo: return "Düşük lastik, ZFC dengesizliği, zayıf akü ve 2 örnek DTC"
+        case .warningDemo: return "Yüksek DPF kurumu, ZFC dengesizliği, zayıf akü ve 2 örnek DTC"
         }
     }
 }
@@ -210,16 +210,20 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("7E0", "22242C"): return encode22(pid, u16(dpfSoot * 100.0))
         case ("7E0", "22242E"): return encode22(pid, u16(max(1.5, dpfSoot * 0.85) * 100.0))
         case ("7E0", "222442"): return encode22(pid, u16((dpfTemp * 10.0) + 2730.0))
-        case ("7E0", "222443"): return encode22(pid, u16(dpfDiff + 32768.0))
+        case ("7E0", "222542"): return encode22(pid, u16(dpfDiff + 32768.0))
         case ("7E0", "22F404"): return encode22(pid, [u8((pedal * 0.75 + 15.0) / 0.392157)])
-        case ("7E0", "22F449"): return encode22(pid, [u8(pedal * 2.55)])
+        case ("7E0", "22202E"): return encode22(pid, u16(pedal * 8.0))
         case ("7E0", "22F410"): return encode22(pid, u16((12.0 + (rpm / 4000.0) * 58.0) * 100.0))
         case ("7E0", "22F42C"): return encode22(pid, [u8((pedal > 55 ? 0 : 28) / 0.392157)])
         case ("7E0", "22F431"): return encode22(pid, u16(scenario == .warningDemo ? 340 : 12450))
         case ("7E0", "22208E"): return encode22(pid, [UInt8(clamping: gear + 5)])
-        case ("7E0", "22F45E"):
+        case ("7E0", "222806"):
             let lph = (regenAuth == 1 ? 7.8 : 0.65) + (pedal / 100.0) * 9.5 + (speed / 120.0) * 2.4
-            return encode22(pid, u16(lph / 0.05))
+            let mgStrk = (lph * 835_000.0) / max(1.0, rpm * 120.0)
+            return encode22(pid, u16(mgStrk / 0.01))
+        case ("7E0", "22F49D"):
+            let lph = (regenAuth == 1 ? 7.8 : 0.65) + (pedal / 100.0) * 9.5 + (speed / 120.0) * 2.4
+            return encode22(pid, u16(lph / 0.0862275))
         case ("7E0", "22340B"):
             let owe = scenario == .warningDemo ? 5.8 : 1.9
             return encode22(pid, [0x00, u8(owe / 0.1)])
@@ -228,18 +232,47 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("7E0", "2221E4"): return encode22(pid, u16(2.45 / 0.001))
         case ("7E0", "2221F3"): return encode22(pid, u16(384))
         case ("7E0", "222132"): return encode22(pid, u16(18))
-        case ("7E0", "222124"): return encode22(pid, [regenAuth])
-        case ("7E0", "222121"): return encode22(pid, [noxMode])
-        case ("7E0", "222128"): return encode22(pid, [soxMode])
+        case ("7E0", "222056"):
+            let mode: UInt8 = regenAuth == 1 ? 3 : (soxMode == 1 ? 6 : (noxMode == 1 ? 5 : 1))
+            return encode22(pid, [mode])
+        case ("7E0", "22254F"):
+            return encode22(pid, [regenAuth == 1 ? 32 : 0])
+        case ("7E0", "222481"): return encode22(pid, [42])
+        case ("7E0", "222485"): return encode22(pid, [1])
+        case ("7E0", "222124"): return encode22(pid, [1])
+        case ("7E0", "222121"): return encode22(pid, [1])
+        case ("7E0", "222128"): return encode22(pid, [1])
         case ("7E0", "222052"): return encode22(pid, [coolant < 45 ? 180 : 0])
         case ("7E0", "2228E8"): return encode22(pid, u16((26.0 + 273.0) / 0.1))
-        case ("7E0", "22FE4C"): return encode22(pid, signed16((scenario == .warningDemo ? -24.0 : -4.4) / 0.4))
-        case ("7E0", "22FE4D"): return encode22(pid, signed16((scenario == .warningDemo ? -18.0 : 3.2) / 0.4))
-        case ("7E0", "22FE4E"): return encode22(pid, signed16((scenario == .warningDemo ? 68.4 : -1.6) / 0.4))
-        case ("7E0", "22FE4F"): return encode22(pid, signed16((scenario == .warningDemo ? -26.4 : 2.8) / 0.4))
+        case ("7E0", "222005"):
+            let v = scenario == .warningDemo ? 13.45 : (scenario == .parkingAndBattery ? 13.8 + sin(t * 0.5) * 0.6 : 14.36)
+            return encode22(pid, u16(v * 100.0))
+        case ("7E0", "222958"):
+            let socVal = scenario == .warningDemo ? 74.0 : 88.5
+            return encode22(pid, [u8(socVal / 0.5)])
+        case ("7E0", "2229FD"):
+            let amps = scenario == .parkingAndBattery ? sin(t * 0.5) * 28.0 : 14.6
+            return encode22(pid, u16((amps + 327.675) / 0.01))
+        case ("7E0", "222A08"):
+            let altLoad = scenario == .parkingAndBattery ? (52 + sin(t * 0.6) * 28) : 44.0
+            return encode22(pid, [u8(altLoad / 0.3921568627)])
+        case ("7E0", "2229F8"):
+            let altW = scenario == .parkingAndBattery ? (950 + sin(t * 0.6) * 550) : 780.0
+            return encode22(pid, u16(altW / 10.0))
+        case ("7E0", "2222AA"): return encode22(pid, u24(18420))
+        // Pilot-1 ZFC (1-3-4-2 ateşleme sırası: FD06=Sil1, FD09=Sil2, FD07=Sil3, FD08=Sil4)
+        case ("7E0", "22FD06"): return encode22(pid, signed16((scenario == .warningDemo ? -24.0 : -4.4) * 2.5))
+        case ("7E0", "22FD09"): return encode22(pid, signed16((scenario == .warningDemo ? -18.0 : 3.2) * 2.5))
+        case ("7E0", "22FD07"): return encode22(pid, signed16((scenario == .warningDemo ? 68.4 : -1.6) * 2.5))
+        case ("7E0", "22FD08"): return encode22(pid, signed16((scenario == .warningDemo ? -26.4 : 2.8) * 2.5))
+        // FBC Canlı Yakıt Dengeleme (geometrik sıra Sil.1..4, mg/hub)
+        case ("7E0", "22FD38"): return encode22(pid, signed16((scenario == .warningDemo ? -1.45 : -0.22) * 100.0))
+        case ("7E0", "22FD39"): return encode22(pid, signed16((scenario == .warningDemo ? -0.95 : 0.18) * 100.0))
+        case ("7E0", "22FD3A"): return encode22(pid, signed16((scenario == .warningDemo ? 2.85 : -0.11) * 100.0))
+        case ("7E0", "22FD3B"): return encode22(pid, signed16((scenario == .warningDemo ? -0.45 : 0.15) * 100.0))
         case ("7E0", "222191"): return encode22(pid, u16(coolant < 60 ? 60 : 0))
         case ("7E0", "22218D"): return encode22(pid, [coolant < 60 ? 2 : 0])
-        case ("7E0", "2225BD"): return encode22(pid, [UInt8(clamping: Int(round(50 + sin(t * 0.18) * 5)))])
+        case ("7E0", "2225BD"): return encode22(pid, [UInt8(clamping: Int(round((50.0 + sin(t * 0.18) * 5.0) * 2.0)))])
         case ("7E0", "222927"): return encode22(pid, [u8(fanPct / 0.392157)])
         case ("7E0", "222018"): return encode22(pid, [fan1])
         case ("7E0", "222019"): return encode22(pid, [fan2])
@@ -271,18 +304,18 @@ final class SimulatedELM327Transport: OBDTransport {
             let km = scenario == .warningDemo ? 131240.0 : 124848.5
             return encode22(pid, u32(km * 100))
 
-        // BCM 745
-        case ("745", "228010"): return encode22(pid, u16((scenario == .warningDemo ? 1.85 : 2.30) / 0.0075))
-        case ("745", "228017"): return encode22(pid, u16(2.32 / 0.0075))
-        case ("745", "228024"): return encode22(pid, u16(2.15 / 0.0075))
-        case ("745", "228031"): return encode22(pid, u16(2.18 / 0.0075))
-        case ("745", "228011"): return encode22(pid, [u8(28 + 30)])
-        case ("745", "228018"): return encode22(pid, [u8(29 + 30)])
-        case ("745", "228025"): return encode22(pid, [u8(25 + 30)])
-        case ("745", "228032"): return encode22(pid, [u8(25 + 30)])
+        // BCM 745 (T4_VS Ph2)
         case ("745", "228000"): return encode22(pid, u16(14.32 * 100))
+        case ("745", "224031"): return encode22(pid, u16((scenario == .warningDemo ? 74.0 : 88.5) * 100.0))
+        case ("745", "226002"):
+            let amps = scenario == .parkingAndBattery ? sin(t * 0.5) * 28.0 : 14.6
+            return encode22(pid, signed16(amps / 0.1))
+        case ("745", "226006"):
+            let altLoad = scenario == .parkingAndBattery ? (52 + sin(t * 0.6) * 28) : 44.0
+            return encode22(pid, u16(altLoad / 0.01))
         case ("745", "224039"): return encode22(pid, [u8(24 + 40)])
-        case ("745", "228009"): return encode22(pid, [scenario == .warningDemo ? 1 : 0])
+        case ("745", "22402E"): return encode22(pid, u16((scenario == .warningDemo ? 11.95 : 12.64) * 1000.0))
+        case ("745", "226009"): return encode22(pid, u16(14.40 / 0.001))
         case ("745", "2134"):
             return encodeMultiFrame(prefix: "6134", payload: u16(4820) + u16(615) + [0, 0, 0, 0])
 
