@@ -5,6 +5,16 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
     inputs:
+      runner:
+        description: "macOS runner pool to use"
+        required: false
+        default: "macos-latest"
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+          - macos-15-intel
+          - macos-14
       run_tests:
         description: "Run iOS Simulator unit tests before packaging IPA"
         required: false
@@ -13,7 +23,7 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
 
     steps:
       - name: Checkout repository
