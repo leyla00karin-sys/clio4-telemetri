@@ -29,6 +29,8 @@ struct SubsystemScore: Identifiable {
 struct InjectorHealthReport {
     let values: [Double?] // Silindir 1..4 (µs)
     let spreadUs: Double?
+    let fbcValues: [Double?] // FBC Silindir 1..4 (mg/hub)
+    let fbcSpreadMg: Double?
     let worstCylinder: Int?
     let verdict: String
     let severity: AlertSeverity
@@ -42,6 +44,7 @@ struct DPFHealthReport {
     let isRegenActive: Bool
     let isNoxPurgeActive: Bool
     let isSoxPurgeActive: Bool
+    let oilDilutionPercent: Double?
     let oilSootPercent: Double?
     let oilVerdict: String
     let intervalsKm: [Double] // 1..10 (son döngüden eskiye)
@@ -61,6 +64,8 @@ struct BatteryHealthReport {
     let batterySourceLabel: String
     let fallbackVoltageV: Double?
     let fallbackBatteryTempC: Double?
+    let batteryTempC: Double?
+    let totalStarts: Int?
 }
 
 struct OdometerExpertiseReport {
@@ -174,22 +179,23 @@ enum TelemetryAnalyzer {
         let isRegenActive = ((combRegen || stateRegen) && (dpfTemp == nil || (dpfTemp ?? 0) > 350)) || ((dpfTemp ?? 0) > 530)
         let isNoxActive = (combMode == 5)
         let isSoxActive = (combMode == 6)
-        let oilSoot = val("ecm_oil_soot_owe")
+        let oilDilution = val("ecm_oil_dilution")
+        let oilSoot = oilDilution ?? val("ecm_oil_soot_owe")
 
         let oilVerdict: String
         if let owe = oilSoot {
-            if owe >= 5.5 {
+            if owe >= 6.0 {
                 oilVerdict = "Yağ Değişimi Önerilir"
                 dpfScore -= 25
                 alerts.append(VehicleAlert(
                     id: "owe_high",
                     severity: .critical,
-                    title: "Motor Yağında Yüksek Kurum / Mazot Seyrelmesi",
-                    detail: String(format: "OWE yağ kurum oranı %%%.1f (Eşik: %%5.5).", owe),
+                    title: "Motor Yağında Yüksek Mazot Seyrelmesi",
+                    detail: String(format: "Yağ seyrelme oranı %%%.2f (Eşik: %%6.0).", owe),
                     advice: "Yarım kalan DPF rejenerasyonları yağı seyreltmiş olabilir; yağ ve filtre değişimini öne çekin.",
                     category: .dpf
                 ))
-            } else if owe >= 3.2 {
+            } else if owe >= 3.5 {
                 oilVerdict = "Yakından İzle"
                 dpfScore -= 10
             } else {
@@ -235,16 +241,20 @@ enum TelemetryAnalyzer {
             isRegenActive: isRegenActive,
             isNoxPurgeActive: isNoxActive,
             isSoxPurgeActive: isSoxActive,
+            oilDilutionPercent: oilDilution,
             oilSootPercent: oilSoot,
             oilVerdict: oilVerdict,
             intervalsKm: intervals,
             averageIntervalKm: avgInterval
         )
 
-        // 3. Enjektör ZFC Denge Analizi
+        // 3. Enjektör ZFC & FBC Denge Analizi
         let zfcVals = [val("ecm_zfc_1"), val("ecm_zfc_2"), val("ecm_zfc_3"), val("ecm_zfc_4")]
         let validZfc = zfcVals.compactMap { $0 }
         let zfcSpread: Double? = validZfc.count == 4 ? ((validZfc.max() ?? 0) - (validZfc.min() ?? 0)) : nil
+        let fbcVals = [val("ecm_inj_bal_1"), val("ecm_inj_bal_2"), val("ecm_inj_bal_3"), val("ecm_inj_bal_4")]
+        let validFbc = fbcVals.compactMap { $0 }
+        let fbcSpread: Double? = validFbc.count == 4 ? ((validFbc.max() ?? 0) - (validFbc.min() ?? 0)) : nil
         var worstCyl: Int?
         if validZfc.count == 4 {
             var maxAbs = -1.0
@@ -286,6 +296,8 @@ enum TelemetryAnalyzer {
         let injReport = InjectorHealthReport(
             values: zfcVals,
             spreadUs: zfcSpread,
+            fbcValues: fbcVals,
+            fbcSpreadMg: fbcSpread,
             worstCylinder: worstCyl,
             verdict: injVerdict,
             severity: injSeverity
@@ -297,7 +309,7 @@ enum TelemetryAnalyzer {
         let emmAmps = val("emm_current")
         let emmAltLoad = val("emm_alt_load")
         let emmAltW = val("emm_alt_power_w")
-        let crankV = val("emm_crank_min_v")
+        let crankV = val("emm_crank_min_v") ?? val("bcm_crank_min_v")
         let emmSleepV = val("emm_sleep_v")
 
         let ecmV = val("ecm_batt_voltage")
@@ -389,6 +401,8 @@ enum TelemetryAnalyzer {
             batScore -= 10
         }
 
+        let totalStarts = (val("emm_total_starts") ?? val("ecm_total_starts")).map { Int($0.rounded()) }
+
         let batteryReport = BatteryHealthReport(
             socPercent: soc,
             voltageV: primaryV,
@@ -401,7 +415,9 @@ enum TelemetryAnalyzer {
             crankSeverity: crankSeverity,
             batterySourceLabel: batterySourceLabel,
             fallbackVoltageV: fallbackVoltageV,
-            fallbackBatteryTempC: fallbackBatteryTempC
+            fallbackBatteryTempC: fallbackBatteryTempC,
+            batteryTempC: fallbackBatteryTempC,
+            totalStarts: totalStarts
         )
 
         // 5. Ekspertiz & KM Tutarlılık Analizi

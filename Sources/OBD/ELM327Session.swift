@@ -18,6 +18,12 @@ actor ELM327Session {
     private let ecuFailureThreshold = 3
     private let cooldownDuration: TimeInterval = 60.0
 
+    // Car Scanner Pro tarzı tek-çerçeve hız optimizasyonu ("22XXXX 1"): ELM327 1. CAN karesinde hemen döner
+    private var useSingleFrameCountHint: Bool = true
+    private static let multiFramePIDs: Set<String> = [
+        "22255A", "2134", "222037", "2174", "22A002", "222901"
+    ]
+
     init(transport: OBDTransport) {
         self.transport = transport
     }
@@ -75,6 +81,7 @@ actor ELM327Session {
     func initializeAdapter() async throws {
         activeECU = nil
         activeFlowControlKey = nil
+        useSingleFrameCountHint = true
         resetBackoff()
 
         let initCommands: [(String, TimeInterval)] = [
@@ -114,8 +121,31 @@ actor ELM327Session {
         do {
             try await configureTarget(ecu: group.ecu, requiresFlowControl: group.requiresFlowControl)
             let timeout: TimeInterval = group.requiresFlowControl ? 2.0 : 1.0
-            let raw = try await sendGuarded(group.modeAndPID, timeout: timeout)
-            let payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: raw)
+            let canUseHint = useSingleFrameCountHint
+                && !group.requiresFlowControl
+                && !Self.multiFramePIDs.contains(group.modeAndPID)
+            let commandToSend = canUseHint ? "\(group.modeAndPID) 1" : group.modeAndPID
+
+            let raw: String
+            do {
+                raw = try await sendGuarded(commandToSend, timeout: timeout)
+            } catch {
+                recordFailure(for: group)
+                return []
+            }
+
+            let payload: [UInt8]
+            do {
+                payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: raw)
+            } catch ISOTPError.busBusyOrError(let msg) where canUseHint && msg == "?" {
+                useSingleFrameCountHint = false
+                let fallbackRaw = try await sendGuarded(group.modeAndPID, timeout: timeout)
+                payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: fallbackRaw)
+            } catch ISOTPError.malformedFrame where canUseHint {
+                useSingleFrameCountHint = false
+                let fallbackRaw = try await sendGuarded(group.modeAndPID, timeout: timeout)
+                payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: fallbackRaw)
+            }
             let timestamp = Date()
             var readings: [SensorReading] = []
             readings.reserveCapacity(group.sensors.count)

@@ -16,7 +16,7 @@ private final class MockBackoffTransport: OBDTransport {
         if failMode {
             return "NO DATA\r>"
         }
-        if cmd == "222002" {
+        if cmd == "222002" || cmd == "222002 1" {
             return "6220020C80\r>"
         }
         return "NO DATA\r>"
@@ -29,7 +29,7 @@ private final class MockBackoffTransport: OBDTransport {
 
 final class ClioTelemetryTests: XCTestCase {
     func testAllCatalogSensorsExistAndFormulasCompile() throws {
-        XCTAssertEqual(SensorCatalog.allSensors.count, 133)
+        XCTAssertEqual(SensorCatalog.allSensors.count, 135)
 
         let uniqueIDs = Set(SensorCatalog.allSensors.map(\.id))
         XCTAssertEqual(uniqueIDs.count, SensorCatalog.allSensors.count)
@@ -106,6 +106,19 @@ final class ClioTelemetryTests: XCTestCase {
         let evap = try XCTUnwrap(SensorCatalog.sensor(id: "caman_evap_temp"))
         XCTAssertEqual(evap.modeAndPID, "2121")
         XCTAssertEqual(try FormulaEvaluator.shared.evaluate(evap.equation, bytes: [114]), 5.6, accuracy: 0.05)
+
+        // Yağ Seyrelmesi (222489) & BCM Marş Min V (226038) & ECM Alternatör Gücü (222057)
+        let oilDil = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_oil_dilution"))
+        XCTAssertEqual(oilDil.modeAndPID, "222489")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(oilDil.equation, bytes: [0x05, 0x45]), 2.06, accuracy: 0.01)
+
+        let bcmCrank = try XCTUnwrap(SensorCatalog.sensor(id: "bcm_crank_min_v"))
+        XCTAssertEqual(bcmCrank.modeAndPID, "226038")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(bcmCrank.equation, bytes: [0x29, 0x90]), 10.64, accuracy: 0.01)
+
+        let altPow = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_alt_power_w"))
+        XCTAssertEqual(altPow.modeAndPID, "222057")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(altPow.equation, bytes: [0x00, 0x4E]), 780.0, accuracy: 0.1)
     }
 
     func testEMM2134MultiFrameDecoding() throws {
@@ -266,16 +279,36 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertEqual(bcmFallback.battery.fallbackBatteryTempC ?? -99, 19.0, accuracy: 0.01)
         XCTAssertEqual(bcmFallback.battery.batterySourceLabel, "BCM (745) Yedek")
 
-        // Ph2 ECM 7E0 enerji DID'leri varsa EMM olmadan tam akü verisi doldurulmalı
+        // Ph2 ECM 7E0 enerji DID'leri + BCM marş min V + oil dilution + FBC yayılımı
         let ecmBattery = TelemetryAnalyzer.analyze(readings: [
             "ecm_batt_voltage": SensorReading(sensorID: "ecm_batt_voltage", value: 14.36, rawBytes: [], timestamp: now),
             "ecm_batt_soc": SensorReading(sensorID: "ecm_batt_soc", value: 88.0, rawBytes: [], timestamp: now),
-            "ecm_batt_current": SensorReading(sensorID: "ecm_batt_current", value: 12.5, rawBytes: [], timestamp: now)
+            "bcm_batt_current": SensorReading(sensorID: "bcm_batt_current", value: 7.5, rawBytes: [], timestamp: now),
+            "bcm_crank_min_v": SensorReading(sensorID: "bcm_crank_min_v", value: 10.64, rawBytes: [], timestamp: now),
+            "ecm_oil_dilution": SensorReading(sensorID: "ecm_oil_dilution", value: 2.06, rawBytes: [], timestamp: now),
+            "ecm_inj_bal_1": SensorReading(sensorID: "ecm_inj_bal_1", value: -0.20, rawBytes: [], timestamp: now),
+            "ecm_inj_bal_2": SensorReading(sensorID: "ecm_inj_bal_2", value: -0.10, rawBytes: [], timestamp: now),
+            "ecm_inj_bal_3": SensorReading(sensorID: "ecm_inj_bal_3", value: 0.35, rawBytes: [], timestamp: now),
+            "ecm_inj_bal_4": SensorReading(sensorID: "ecm_inj_bal_4", value: -0.05, rawBytes: [], timestamp: now)
         ])
         XCTAssertEqual(ecmBattery.battery.voltageV ?? -1, 14.36, accuracy: 0.01)
         XCTAssertEqual(ecmBattery.battery.socPercent ?? -1, 88.0, accuracy: 0.01)
-        XCTAssertEqual(ecmBattery.battery.currentAmps ?? -99, 12.5, accuracy: 0.01)
-        XCTAssertEqual(ecmBattery.battery.batterySourceLabel, "ECM (7E0)")
+        XCTAssertEqual(ecmBattery.battery.currentAmps ?? -99, 7.5, accuracy: 0.01)
+        XCTAssertEqual(ecmBattery.battery.crankMinV ?? -1, 10.64, accuracy: 0.01)
+        XCTAssertEqual(ecmBattery.battery.batterySourceLabel, "ECM (7E0) + BCM (745)")
+        XCTAssertEqual(ecmBattery.dpf.oilDilutionPercent ?? -1, 2.06, accuracy: 0.01)
+        XCTAssertEqual(ecmBattery.injectors.fbcSpreadMg ?? -1, 0.55, accuracy: 0.01)
+    }
+
+    func testSingleFrameCountHintOptimizationAndFallback() async throws {
+        let transport = MockBackoffTransport()
+        transport.failMode = false
+        let session = ELM327Session(transport: transport)
+        let rpmGroup = try XCTUnwrap(SensorCatalog.pollGroups(for: ["ecm_rpm"]).first)
+
+        let res = await session.pollGroup(rpmGroup)
+        XCTAssertEqual(res.count, 1)
+        XCTAssertEqual(res[0].value, 800.0, accuracy: 0.1)
     }
 
     func testAdaptiveFailureBackoff() async throws {

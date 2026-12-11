@@ -180,7 +180,7 @@ struct CockpitView: View {
                             Rectangle()
                                 .fill(Color.white)
                                 .frame(width: 2, height: 14)
-                                .offset(x: geo.size.width * tgtFrac)
+                                .offset(x: min(max(0.0, geo.size.width * tgtFrac), max(0.0, geo.size.width - 2.0)))
                         }
                     }
                 }
@@ -318,12 +318,12 @@ struct CockpitView: View {
                     isStale: isStale("ecm_dpf_diff_press", maxAge: 15.0)
                 )
                 MetricTile(
-                    title: "YAĞ KURUM",
-                    valueText: dpf.oilSootPercent.map { String(format: "%.1f", $0) } ?? "—",
+                    title: "YAĞ SEYRELME",
+                    valueText: dpf.oilSootPercent.map { String(format: "%.2f", $0) } ?? "—",
                     unit: "%",
-                    accent: (dpf.oilSootPercent ?? 0) > 5.0 ? RSTheme.dangerRed : RSTheme.okGreen,
+                    accent: (dpf.oilSootPercent ?? 0) >= 6.0 ? RSTheme.dangerRed : ((dpf.oilSootPercent ?? 0) >= 3.5 ? RSTheme.warnOrange : RSTheme.okGreen),
                     subtitle: dpf.oilVerdict,
-                    isStale: isStale("ecm_oil_soot_owe", maxAge: 30.0)
+                    isStale: isStale("ecm_oil_dilution", maxAge: 12.0)
                 )
             }
         }

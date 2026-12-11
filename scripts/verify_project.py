@@ -8,7 +8,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-EXPECTED_SENSOR_COUNT = 133
+EXPECTED_SENSOR_COUNT = 135
 
 ECU_TO_HEADER = {
     "ecm": "7E0",
@@ -47,13 +47,15 @@ VERIFIED_ECU_AUDIT = {
     "ecm_batt_soc": ("7E0", "222958", "A*0.5"),
     "ecm_batt_current": ("7E0", "2229FD", "(((A*256)+B)*0.01)-327.675"),
     "ecm_alt_load": ("7E0", "222A08", "A*0.3921568627"),
-    "ecm_alt_power_w": ("7E0", "2229F8", "((A*256)+B)*10"),
+    "ecm_alt_power_w": ("7E0", "222057", "((A*256)+B)*10"),
     "ecm_total_starts": ("7E0", "2222AA", "(A*65536)+(B*256)+C"),
+    "ecm_oil_dilution": ("7E0", "222489", "((A*256)+B)/655"),
     "bcm_soc": ("745", "224031", "((A*256)+B)/100"),
     "bcm_batt_current": ("745", "226002", "((SIGNED(A)*256)+B)*0.1"),
     "bcm_alt_load": ("745", "226006", "((A*256)+B)*0.01"),
     "bcm_sleep_v": ("745", "22402E", "((A*256)+B)/1000"),
     "bcm_alt_target_v": ("745", "226009", "((A*256)+B)*0.001"),
+    "bcm_crank_min_v": ("745", "226038", "((A*256)+B)*0.001"),
     "caman_evap_temp": ("744", "2121", "(A*0.4)-40"),
 }
 

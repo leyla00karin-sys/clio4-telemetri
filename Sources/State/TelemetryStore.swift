@@ -382,15 +382,14 @@ final class TelemetryStore: ObservableObject {
             ])
             if cycleIndex % 3 == 0 {
                 targetIDs.append(contentsOf: [
-                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_intake_temp", "ecm_atmo_press",
+                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_intake_temp",
                     "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press",
-                    "ecm_comb_mode", "ecm_dpf_state",
-                    "ecm_oil_soot_owe", "ecm_slope_pct"
+                    "ecm_comb_mode", "ecm_dpf_state", "ecm_oil_dilution", "ecm_slope_pct"
                 ])
             }
-            // Cluster (743) depo yakıtı ve dış sıcaklık yalnızca her 20 döngüde bir
-            if cycleIndex % 20 == 0 {
-                targetIDs.append(contentsOf: ["cluster_fuel_l2", "cluster_ambient_temp"])
+            // Atmosfer basıncı (ilk saniyede kilitlenir) + Cluster (743) depo yakıtı & dış sıcaklık her 25 döngüde bir
+            if cycleIndex % 25 == 0 {
+                targetIDs.append(contentsOf: ["ecm_atmo_press", "cluster_fuel_l2", "cluster_ambient_temp"])
             }
 
         case .analysis:
@@ -398,41 +397,42 @@ final class TelemetryStore: ObservableObject {
             case .overview:
                 targetIDs.append(contentsOf: [
                     "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press", "ecm_comb_mode", "ecm_dpf_state",
-                    "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
-                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_oil_soot_owe",
-                    "ecm_batt_voltage", "ecm_batt_soc", "ecm_batt_current", "ecm_alt_load", "ecm_alt_power_w", "ecm_battery_temp_est",
-                    "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "cluster_voltage",
-                    "emm_soc", "emm_voltage", "emm_current", "emm_alt_load", "emm_crank_min_v"
+                    "ecm_oil_dilution", "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
+                    "ecm_inj_bal_1", "ecm_inj_bal_2", "ecm_inj_bal_3", "ecm_inj_bal_4",
+                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_batt_voltage", "ecm_batt_soc"
                 ])
+                if cycleIndex % 2 == 0 {
+                    targetIDs.append(contentsOf: [
+                        "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "bcm_crank_min_v"
+                    ])
+                }
             case .dpf:
                 targetIDs.append(contentsOf: [
                     "ecm_dpf_soot", "ecm_dpf_regen_rem_soot", "ecm_dpf_temp", "ecm_dpf_diff_press",
                     "ecm_comb_mode", "ecm_dpf_state",
-                    "ecm_oil_soot_owe", "ecm_egr_cmd", "ecm_nox_mass", "ecm_nox_since_dpf"
+                    "ecm_oil_dilution", "ecm_egr_cmd", "ecm_nox_mass", "ecm_nox_since_dpf"
                 ])
-                if cycleIndex % 6 == 0 {
+                if cycleIndex % 15 == 0 {
                     targetIDs.append(contentsOf: [
-                        "ecm_dpf_int_1", "ecm_dpf_int_2", "ecm_dpf_int_10",
+                        "ecm_dpf_int_1", "ecm_dpf_int_2", "ecm_dpf_int_3", "ecm_dpf_int_4", "ecm_dpf_int_5",
+                        "ecm_dpf_int_6", "ecm_dpf_int_7", "ecm_dpf_int_8", "ecm_dpf_int_9", "ecm_dpf_int_10",
                         "ecm_nox_purge_total", "ecm_dpf_regen_ok_cnt", "ecm_dpf_regen_fail_cnt"
                     ])
                 }
             case .injectors:
                 targetIDs.append(contentsOf: [
-                    "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
                     "ecm_inj_bal_1", "ecm_inj_bal_2", "ecm_inj_bal_3", "ecm_inj_bal_4",
+                    "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
                     "ecm_rail_press", "ecm_rail_target", "ecm_rpm", "ecm_fuel_qty"
                 ])
             case .battery:
                 targetIDs.append(contentsOf: [
-                    "ecm_batt_voltage", "ecm_batt_soc", "ecm_batt_current", "ecm_alt_load", "ecm_alt_power_w", "ecm_battery_temp_est",
-                    "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "bcm_battery_temp", "bcm_sleep_v",
-                    "cluster_voltage",
-                    "emm_soc", "emm_voltage", "emm_current", "emm_alt_load",
-                    "emm_crank_min_v", "emm_sleep_v", "emm_alt_power_w",
-                    "emm_battery_temp", "emm_ss_status"
+                    "ecm_batt_voltage", "ecm_batt_soc", "ecm_alt_power_w",
+                    "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load",
+                    "bcm_sleep_v", "bcm_crank_min_v", "bcm_battery_temp"
                 ])
-                if cycleIndex % 8 == 0 {
-                    targetIDs.append(contentsOf: ["ecm_total_starts", "emm_total_starts", "emm_normal_starts", "emm_ss_starts"])
+                if cycleIndex % 4 == 0 {
+                    targetIDs.append(contentsOf: ["ecm_total_starts", "cluster_voltage"])
                 }
             }
 

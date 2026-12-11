@@ -275,6 +275,22 @@ enum SensorCatalog {
             sourceTag: .coreEDC17
         ),
         SensorDefinition(
+            id: "ecm_oil_dilution",
+            name: "[ECM] Motor Yağı Seyrelme Oranı (Mazot)",
+            shortName: "Yağ Seyrelme",
+            ecu: .ecm,
+            modeAndPID: "222489",
+            equation: "((A*256)+B)/655",
+            minValue: 0,
+            maxValue: 15,
+            unit: "%",
+            category: .dpf,
+            pollTier: .medium,
+            decimals: 2,
+            requiresFlowControl: false,
+            sourceTag: .coreEDC17
+        ),
+        SensorDefinition(
             id: "ecm_engine_load",
             name: "[ECM] Hesaplanan Motor Yükü",
             shortName: "Motor Yük",

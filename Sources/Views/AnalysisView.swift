@@ -177,10 +177,10 @@ struct AnalysisView: View {
                         accent: (dpf.diffPressureMbar ?? 0) > 120 ? RSTheme.warnOrange : RSTheme.accentBlue
                     )
                     MetricTile(
-                        title: "YAĞ KURUM",
-                        valueText: dpf.oilSootPercent.map { String(format: "%.1f", $0) } ?? "—",
+                        title: "YAĞ SEYRELME",
+                        valueText: dpf.oilSootPercent.map { String(format: "%.2f", $0) } ?? "—",
                         unit: "%",
-                        accent: (dpf.oilSootPercent ?? 0) > 5.0 ? RSTheme.dangerRed : RSTheme.okGreen,
+                        accent: (dpf.oilSootPercent ?? 0) >= 6.0 ? RSTheme.dangerRed : ((dpf.oilSootPercent ?? 0) >= 3.5 ? RSTheme.warnOrange : RSTheme.okGreen),
                         subtitle: dpf.oilVerdict
                     )
                 }
@@ -266,6 +266,32 @@ struct AnalysisView: View {
                     }
                 }
             }
+
+            fbcBalanceCard(inj: inj)
+        }
+    }
+
+    private func fbcBalanceCard(inj: InjectorHealthReport) -> some View {
+        RSCard {
+            SectionHeaderRow(
+                title: "FBC CANLI YAKIT DENGELEME",
+                icon: "gauge.with.dots.needle.33percent",
+                accent: RSTheme.accentBlue,
+                trailingText: inj.fbcSpreadMg.map { String(format: "Yayılım: %.2f mg/hub", $0) }
+            )
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(0..<4, id: \.self) { idx in
+                    let v = inj.fbcValues[idx]
+                    let absVal = abs(v ?? 0)
+                    let color: Color = absVal > 2.5 ? RSTheme.dangerRed : (absVal > 1.5 ? RSTheme.warnOrange : RSTheme.okGreen)
+                    MetricTile(
+                        title: "\(idx + 1). SİLİNDİR FBC",
+                        valueText: v.map { String(format: "%+.2f", $0) } ?? "—",
+                        unit: "mg/hub",
+                        accent: v == nil ? .white : color
+                    )
+                }
+            }
         }
     }
 
@@ -334,11 +360,29 @@ struct AnalysisView: View {
 
             if !isFallbackOnly || totalStarts != nil || normalStarts != nil || ssStarts != nil {
                 RSCard {
-                    SectionHeaderRow(title: "MARŞ & START-STOP İSTATİSTİĞİ", icon: "arrow.triangle.2.circlepath")
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        MetricTile(title: "TOPLAM MARŞ", valueText: totalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
-                        MetricTile(title: "NORMAL MARŞ", valueText: normalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
-                        MetricTile(title: "START&STOP", valueText: ssStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                    SectionHeaderRow(title: "MARŞ & ENERJİ ÖZETİ", icon: "arrow.triangle.2.circlepath")
+                    if normalStarts == nil && ssStarts == nil {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                            MetricTile(title: "TOPLAM MARŞ", valueText: totalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                            MetricTile(
+                                title: "AKÜ SICAKLIK",
+                                valueText: bat.batteryTempC.map { String(format: "%.0f", $0) } ?? "—",
+                                unit: "°C",
+                                accent: RSTheme.accentBlue
+                            )
+                            MetricTile(
+                                title: "ALT. GÜÇ",
+                                valueText: bat.altMechanicalWatts.map { String(format: "%.0f", $0) } ?? "—",
+                                unit: "W",
+                                accent: RSTheme.rsYellow
+                            )
+                        }
+                    } else {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                            MetricTile(title: "TOPLAM MARŞ", valueText: totalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                            MetricTile(title: "NORMAL MARŞ", valueText: normalStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                            MetricTile(title: "START&STOP", valueText: ssStarts.map { String(format: "%.0f", $0) } ?? "—", unit: "")
+                        }
                     }
                 }
             }

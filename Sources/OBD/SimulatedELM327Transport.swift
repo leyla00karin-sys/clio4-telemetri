@@ -34,7 +34,8 @@ final class SimulatedELM327Transport: OBDTransport {
 
     func sendCommand(_ command: String, timeout: TimeInterval) async throws -> String {
         guard isConnected else { throw TransportError.notConnected }
-        let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let rawCmd = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cmd = rawCmd.hasSuffix(" 1") ? String(rawCmd.dropLast(2)) : rawCmd
 
         // Gerçekçi kısa gecikme (demo hızlı ve akıcı olsun)
         try? await Task.sleep(nanoseconds: 8_000_000)
@@ -225,8 +226,11 @@ final class SimulatedELM327Transport: OBDTransport {
             let lph = (regenAuth == 1 ? 7.8 : 0.65) + (pedal / 100.0) * 9.5 + (speed / 120.0) * 2.4
             return encode22(pid, u16(lph / 0.0862275))
         case ("7E0", "22340B"):
-            let owe = scenario == .warningDemo ? 5.8 : 1.9
+            let owe = scenario == .warningDemo ? 5.8 : 0.0
             return encode22(pid, [0x00, u8(owe / 0.1)])
+        case ("7E0", "222489"):
+            let dil = scenario == .warningDemo ? 6.20 : 2.06
+            return encode22(pid, u16(dil * 655.0))
         case ("7E0", "222035"): return encode22(pid, [speed > 70 ? 90 : 0])
         case ("7E0", "2225C6"): return encode22(pid, u16((35.0 + pedal * 0.55) / 0.0488))
         case ("7E0", "2221E4"): return encode22(pid, u16(2.45 / 0.001))
@@ -256,7 +260,7 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("7E0", "222A08"):
             let altLoad = scenario == .parkingAndBattery ? (52 + sin(t * 0.6) * 28) : 44.0
             return encode22(pid, [u8(altLoad / 0.3921568627)])
-        case ("7E0", "2229F8"):
+        case ("7E0", "222057"):
             let altW = scenario == .parkingAndBattery ? (950 + sin(t * 0.6) * 550) : 780.0
             return encode22(pid, u16(altW / 10.0))
         case ("7E0", "2222AA"): return encode22(pid, u24(18420))
@@ -316,6 +320,7 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("745", "224039"): return encode22(pid, [u8(24 + 40)])
         case ("745", "22402E"): return encode22(pid, u16((scenario == .warningDemo ? 11.95 : 12.64) * 1000.0))
         case ("745", "226009"): return encode22(pid, u16(14.40 / 0.001))
+        case ("745", "226038"): return encode22(pid, u16((scenario == .warningDemo ? 9.28 : 10.64) / 0.001))
         case ("745", "2134"):
             return encodeMultiFrame(prefix: "6134", payload: u16(4820) + u16(615) + [0, 0, 0, 0])
 
