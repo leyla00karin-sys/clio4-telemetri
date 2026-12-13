@@ -325,6 +325,9 @@ struct AnalysisView: View {
 
                 HStack {
                     StatusPill(text: bat.crankVerdict, color: RSTheme.color(for: bat.crankSeverity))
+                    if let sofText = bat.sofStatusText {
+                        StatusPill(text: sofText, color: RSTheme.color(for: bat.sofSeverity))
+                    }
                     Spacer()
                     if let amps = bat.currentAmps {
                         Text(amps >= 0 ? String(format: "Şarj: +%.1f A", amps) : String(format: "Deşarj: %.1f A", amps))
@@ -431,7 +434,8 @@ struct AnalysisView: View {
                 title: "MARŞ MİN V",
                 valueText: bat.crankMinV.map { String(format: "%.2f", $0) } ?? "—",
                 unit: "V",
-                accent: RSTheme.color(for: bat.crankSeverity)
+                accent: RSTheme.color(for: bat.crankSeverity),
+                subtitle: bat.crankMinV != nil ? "IBS dip" : nil
             )
             MetricTile(
                 title: "UYKU VOLTAJ",

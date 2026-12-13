@@ -29,7 +29,7 @@ private final class MockBackoffTransport: OBDTransport {
 
 final class ClioTelemetryTests: XCTestCase {
     func testAllCatalogSensorsExistAndFormulasCompile() throws {
-        XCTAssertEqual(SensorCatalog.allSensors.count, 135)
+        XCTAssertEqual(SensorCatalog.allSensors.count, 137)
 
         let uniqueIDs = Set(SensorCatalog.allSensors.map(\.id))
         XCTAssertEqual(uniqueIDs.count, SensorCatalog.allSensors.count)
@@ -119,6 +119,15 @@ final class ClioTelemetryTests: XCTestCase {
         let altPow = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_alt_power_w"))
         XCTAssertEqual(altPow.modeAndPID, "222057")
         XCTAssertEqual(try FormulaEvaluator.shared.evaluate(altPow.equation, bytes: [0x00, 0x4E]), 780.0, accuracy: 0.1)
+
+        // Turbo Giriş Sıcaklığı (222439) & BCM Akü SOF Durumu (228081)
+        let turbineTemp = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_turbine_temp"))
+        XCTAssertEqual(turbineTemp.modeAndPID, "222439")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(turbineTemp.equation, bytes: [0x1C, 0x3E]), 450.0, accuracy: 0.1)
+
+        let bcmSof = try XCTUnwrap(SensorCatalog.sensor(id: "bcm_sof_status"))
+        XCTAssertEqual(bcmSof.modeAndPID, "228081")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(bcmSof.equation, bytes: [0x01]), 1.0, accuracy: 0.01)
     }
 
     func testEMM2134MultiFrameDecoding() throws {
@@ -237,7 +246,7 @@ final class ClioTelemetryTests: XCTestCase {
             "ecm_dpf_state": SensorReading(sensorID: "ecm_dpf_state", value: 32, rawBytes: [32], timestamp: now),
             "ecm_dpf_temp": SensorReading(sensorID: "ecm_dpf_temp", value: 620, rawBytes: [], timestamp: now),
             "ecm_zfc_3": SensorReading(sensorID: "ecm_zfc_3", value: 68.0, rawBytes: [], timestamp: now),
-            "emm_crank_min_v": SensorReading(sensorID: "emm_crank_min_v", value: 9.2, rawBytes: [], timestamp: now),
+            "emm_crank_min_v": SensorReading(sensorID: "emm_crank_min_v", value: 7.3, rawBytes: [], timestamp: now),
             "cluster_km": SensorReading(sensorID: "cluster_km", value: 120000, rawBytes: [], timestamp: now),
             "abs_km": SensorReading(sensorID: "abs_km", value: 135000, rawBytes: [], timestamp: now),
             "ecm_fuel_qty": SensorReading(sensorID: "ecm_fuel_qty", value: 12.0, rawBytes: [], timestamp: now),
@@ -284,7 +293,8 @@ final class ClioTelemetryTests: XCTestCase {
             "ecm_batt_voltage": SensorReading(sensorID: "ecm_batt_voltage", value: 14.36, rawBytes: [], timestamp: now),
             "ecm_batt_soc": SensorReading(sensorID: "ecm_batt_soc", value: 88.0, rawBytes: [], timestamp: now),
             "bcm_batt_current": SensorReading(sensorID: "bcm_batt_current", value: 7.5, rawBytes: [], timestamp: now),
-            "bcm_crank_min_v": SensorReading(sensorID: "bcm_crank_min_v", value: 10.64, rawBytes: [], timestamp: now),
+            "bcm_crank_min_v": SensorReading(sensorID: "bcm_crank_min_v", value: 8.644, rawBytes: [], timestamp: now),
+            "bcm_sof_status": SensorReading(sensorID: "bcm_sof_status", value: 1, rawBytes: [1], timestamp: now),
             "ecm_oil_dilution": SensorReading(sensorID: "ecm_oil_dilution", value: 2.06, rawBytes: [], timestamp: now),
             "ecm_inj_bal_1": SensorReading(sensorID: "ecm_inj_bal_1", value: -0.20, rawBytes: [], timestamp: now),
             "ecm_inj_bal_2": SensorReading(sensorID: "ecm_inj_bal_2", value: -0.10, rawBytes: [], timestamp: now),
@@ -294,7 +304,10 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertEqual(ecmBattery.battery.voltageV ?? -1, 14.36, accuracy: 0.01)
         XCTAssertEqual(ecmBattery.battery.socPercent ?? -1, 88.0, accuracy: 0.01)
         XCTAssertEqual(ecmBattery.battery.currentAmps ?? -99, 7.5, accuracy: 0.01)
-        XCTAssertEqual(ecmBattery.battery.crankMinV ?? -1, 10.64, accuracy: 0.01)
+        XCTAssertEqual(ecmBattery.battery.crankMinV ?? -1, 8.644, accuracy: 0.01)
+        XCTAssertEqual(ecmBattery.battery.crankSeverity, .info)
+        XCTAssertEqual(ecmBattery.battery.crankVerdict, "Güçlü Marş")
+        XCTAssertEqual(ecmBattery.battery.sofStatusText, "SOF: Sağlıklı (OK)")
         XCTAssertEqual(ecmBattery.battery.batterySourceLabel, "ECM (7E0) + BCM (745)")
         XCTAssertEqual(ecmBattery.dpf.oilDilutionPercent ?? -1, 2.06, accuracy: 0.01)
         XCTAssertEqual(ecmBattery.injectors.fbcSpreadMg ?? -1, 0.55, accuracy: 0.01)
@@ -380,6 +393,8 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertNil(session.samples[0].values["abs_brake_bar"])
         let csv = session.toCSV()
         XCTAssertFalse(csv.lowercased().contains("tpms"))
+        XCTAssertFalse(csv.contains("ecm_oil_soot_owe"))
+        XCTAssertTrue(csv.contains("ecm_turbine_temp"))
         XCTAssertTrue(csv.contains("ecm_comb_mode"))
         XCTAssertTrue(csv.contains("ecm_fuel_qty"))
     }

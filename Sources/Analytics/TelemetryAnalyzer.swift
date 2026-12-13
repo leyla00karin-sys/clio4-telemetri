@@ -61,6 +61,8 @@ struct BatteryHealthReport {
     let sleepV: Double?
     let crankVerdict: String
     let crankSeverity: AlertSeverity
+    let sofStatusText: String?
+    let sofSeverity: AlertSeverity
     let batterySourceLabel: String
     let fallbackVoltageV: Double?
     let fallbackBatteryTempC: Double?
@@ -162,6 +164,18 @@ enum TelemetryAnalyzer {
                 title: "Yüksek Hararet Uyarısı",
                 detail: String(format: "Soğutma suyu %.1f °C seviyesine ulaştı.", coolant),
                 advice: "Motor yükünü azaltın, radyatör fanının ve soğutma suyu seviyesinin çalıştığını kontrol edin.",
+                category: .engine
+            ))
+        }
+
+        if let turbTemp = val("ecm_turbine_temp"), turbTemp > 820 {
+            engineScore -= 15
+            alerts.append(VehicleAlert(
+                id: "turbine_temp_high",
+                severity: .warning,
+                title: "Yüksek Türbin Egzoz Sıcaklığı",
+                detail: String(format: "Turbo giriş sıcaklığı %.0f °C seviyesine ulaştı.", turbTemp),
+                advice: "Yüksek yükü azaltın ve motoru hemen stop etmeden rölantide soğumasını bekleyin.",
                 category: .engine
             ))
         }
@@ -361,7 +375,7 @@ enum TelemetryAnalyzer {
         let crankVerdict: String
         let crankSeverity: AlertSeverity
         if let cv = crankV {
-            if cv < 9.5 {
+            if cv < 7.6 {
                 crankVerdict = "Akü Marş Performansı Zayıf"
                 crankSeverity = .critical
                 batScore -= 30
@@ -369,12 +383,12 @@ enum TelemetryAnalyzer {
                     id: "battery_crank_low",
                     severity: .critical,
                     title: "Son Marş Voltajı Kritik Seviyede",
-                    detail: String(format: "Marş anında voltaj %.2f V seviyesine düştü (İdeal: >10.2 V).", cv),
+                    detail: String(format: "Marş anlık IBS dip voltajı %.2f V seviyesine düştü (Sağlıklı IBS eşiği: >8.3 V).", cv),
                     advice: "EFB/AGM akü sağlığını test ettirin; kış öncesi yolda kalma riski bulunuyor.",
                     category: .battery
                 ))
-            } else if cv < 10.2 {
-                crankVerdict = "Akü Yaşlanmaya Başlamış"
+            } else if cv < 8.3 {
+                crankVerdict = "Marş Düşüşü — İzle"
                 crankSeverity = .warning
                 batScore -= 12
             } else {
@@ -397,6 +411,34 @@ enum TelemetryAnalyzer {
             crankVerdict = "Veri Bekleniyor"
             crankSeverity = .info
         }
+
+        let sofStatusText: String?
+        let sofSeverity: AlertSeverity
+        switch val("bcm_sof_status").map({ Int($0.rounded()) }) {
+        case 0:
+            sofStatusText = "SOF: Zayıf (NOK)"
+            sofSeverity = .warning
+            batScore -= 15
+        case 1:
+            sofStatusText = "SOF: Sağlıklı (OK)"
+            sofSeverity = .info
+        case 2:
+            sofStatusText = "SOF: Kritik (NOK)"
+            sofSeverity = .critical
+            batScore -= 25
+            alerts.append(VehicleAlert(
+                id: "battery_sof_nok",
+                severity: .warning,
+                title: "BCM Akü Marş Sağlığı (SOF) Zayıf",
+                detail: "BCM modülü akü marş yeterliliğini NOK (onaylı) olarak raporluyor.",
+                advice: "Akü yük testi yaptırın ve şarj voltajını izleyin.",
+                category: .battery
+            ))
+        default:
+            sofStatusText = nil
+            sofSeverity = .info
+        }
+
         if let s = soc, s < 75 {
             batScore -= 10
         }
@@ -413,6 +455,8 @@ enum TelemetryAnalyzer {
             sleepV: sleepV,
             crankVerdict: crankVerdict,
             crankSeverity: crankSeverity,
+            sofStatusText: sofStatusText,
+            sofSeverity: sofSeverity,
             batterySourceLabel: batterySourceLabel,
             fallbackVoltageV: fallbackVoltageV,
             fallbackBatteryTempC: fallbackBatteryTempC,

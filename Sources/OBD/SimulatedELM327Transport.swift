@@ -202,6 +202,9 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("7E0", "222003"): return encode22(pid, u16(speed / 0.01))
         case ("7E0", "222001"): return encode22(pid, u16((coolant + 273.0) / 0.1))
         case ("7E0", "222007"): return encode22(pid, u16((oil * 10.0) + 2730.0))
+        case ("7E0", "222439"):
+            let turbineTemp = dpfTemp + 65.0 + pedal * 2.2
+            return encode22(pid, u16((turbineTemp * 10.0) + 2730.0))
         case ("7E0", "222401"): return encode22(pid, u16(boostAbs))
         case ("7E0", "222402"): return encode22(pid, u16(boostTarget))
         case ("7E0", "222009"): return encode22(pid, u16(1013))
@@ -320,7 +323,8 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("745", "224039"): return encode22(pid, [u8(24 + 40)])
         case ("745", "22402E"): return encode22(pid, u16((scenario == .warningDemo ? 11.95 : 12.64) * 1000.0))
         case ("745", "226009"): return encode22(pid, u16(14.40 / 0.001))
-        case ("745", "226038"): return encode22(pid, u16((scenario == .warningDemo ? 9.28 : 10.64) / 0.001))
+        case ("745", "226038"): return encode22(pid, u16((scenario == .warningDemo ? 7.35 : 8.95) / 0.001))
+        case ("745", "228081"): return encode22(pid, [UInt8(scenario == .warningDemo ? 2 : 1)])
         case ("745", "2134"):
             return encodeMultiFrame(prefix: "6134", payload: u16(4820) + u16(615) + [0, 0, 0, 0])
 
@@ -351,7 +355,7 @@ final class SimulatedELM327Transport: OBDTransport {
             let sleepEnc = u16((sleepV - 11.5) / 0.001)
             p[28] = sleepEnc[0]; p[29] = sleepEnc[1] // AC, AD
 
-            let crankV = scenario == .warningDemo ? 9.28 : 10.62
+            let crankV = scenario == .warningDemo ? 7.35 : 9.10
             let crankEnc = u16(crankV / 0.001)
             p[30] = crankEnc[0]; p[31] = crankEnc[1] // AE, AF
 

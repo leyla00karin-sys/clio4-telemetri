@@ -382,7 +382,7 @@ final class TelemetryStore: ObservableObject {
             ])
             if cycleIndex % 3 == 0 {
                 targetIDs.append(contentsOf: [
-                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_intake_temp",
+                    "ecm_coolant_temp", "ecm_turbine_temp", "ecm_intake_temp",
                     "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press",
                     "ecm_comb_mode", "ecm_dpf_state", "ecm_oil_dilution", "ecm_slope_pct"
                 ])
@@ -399,11 +399,11 @@ final class TelemetryStore: ObservableObject {
                     "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press", "ecm_comb_mode", "ecm_dpf_state",
                     "ecm_oil_dilution", "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
                     "ecm_inj_bal_1", "ecm_inj_bal_2", "ecm_inj_bal_3", "ecm_inj_bal_4",
-                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_batt_voltage", "ecm_batt_soc"
+                    "ecm_coolant_temp", "ecm_turbine_temp", "ecm_batt_voltage", "ecm_batt_soc"
                 ])
                 if cycleIndex % 2 == 0 {
                     targetIDs.append(contentsOf: [
-                        "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "bcm_crank_min_v"
+                        "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "bcm_crank_min_v", "bcm_sof_status"
                     ])
                 }
             case .dpf:
@@ -432,7 +432,7 @@ final class TelemetryStore: ObservableObject {
                     "bcm_sleep_v", "bcm_crank_min_v", "bcm_battery_temp"
                 ])
                 if cycleIndex % 4 == 0 {
-                    targetIDs.append(contentsOf: ["ecm_total_starts", "cluster_voltage"])
+                    targetIDs.append(contentsOf: ["ecm_total_starts", "cluster_voltage", "bcm_sof_status"])
                 }
             }
 

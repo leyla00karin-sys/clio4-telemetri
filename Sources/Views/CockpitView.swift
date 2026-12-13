@@ -217,7 +217,7 @@ struct CockpitView: View {
 
     private var thermalStripCard: some View {
         let coolant = val("ecm_coolant_temp")
-        let oil = val("ecm_oil_temp")
+        let turbine = val("ecm_turbine_temp")
         let intake = val("ecm_intake_temp")
         let ambient = val("cluster_ambient_temp")
 
@@ -232,11 +232,11 @@ struct CockpitView: View {
                     isStale: isStale("ecm_coolant_temp", maxAge: 15.0)
                 )
                 MetricTile(
-                    title: "YAĞ °C",
-                    valueText: oil.map { String(format: "%.0f", $0) } ?? "—",
+                    title: "TURBO °C",
+                    valueText: turbine.map { String(format: "%.0f", $0) } ?? "—",
                     unit: "°C",
-                    accent: (oil ?? 90) > 120 ? RSTheme.warnOrange : RSTheme.rsYellow,
-                    isStale: isStale("ecm_oil_temp", maxAge: 15.0)
+                    accent: (turbine ?? 0) > 750 ? RSTheme.dangerRed : ((turbine ?? 0) > 550 ? RSTheme.warnOrange : RSTheme.rsYellow),
+                    isStale: isStale("ecm_turbine_temp", maxAge: 15.0)
                 )
                 MetricTile(
                     title: "EMME",
