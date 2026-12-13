@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 import MediaPlayer
 import UserNotifications
@@ -165,17 +166,17 @@ final class MiBandBridge: ObservableObject {
     private static let thresholdAlertsDefaultsKey = "clio4_miband_threshold_alerts"
     private static let periodicSummaryDefaultsKey = "clio4_miband_periodic_summary_min"
 
-    @Published var isLiveStreamEnabled: Bool = UserDefaults.standard.bool(forKey: liveStreamDefaultsKey) {
+    @Published var isLiveStreamEnabled: Bool = UserDefaults.standard.bool(forKey: Self.liveStreamDefaultsKey) {
         didSet {
             UserDefaults.standard.set(isLiveStreamEnabled, forKey: Self.liveStreamDefaultsKey)
         }
     }
 
     @Published var isPocketPollingOnlyInBackground: Bool = {
-        if UserDefaults.standard.object(forKey: pocketPollingDefaultsKey) == nil {
+        if UserDefaults.standard.object(forKey: Self.pocketPollingDefaultsKey) == nil {
             return true
         }
-        return UserDefaults.standard.bool(forKey: pocketPollingDefaultsKey)
+        return UserDefaults.standard.bool(forKey: Self.pocketPollingDefaultsKey)
     }() {
         didSet {
             UserDefaults.standard.set(isPocketPollingOnlyInBackground, forKey: Self.pocketPollingDefaultsKey)
@@ -183,10 +184,10 @@ final class MiBandBridge: ObservableObject {
     }
 
     @Published var isThresholdAlertsEnabled: Bool = {
-        if UserDefaults.standard.object(forKey: thresholdAlertsDefaultsKey) == nil {
+        if UserDefaults.standard.object(forKey: Self.thresholdAlertsDefaultsKey) == nil {
             return true
         }
-        return UserDefaults.standard.bool(forKey: thresholdAlertsDefaultsKey)
+        return UserDefaults.standard.bool(forKey: Self.thresholdAlertsDefaultsKey)
     }() {
         didSet {
             UserDefaults.standard.set(isThresholdAlertsEnabled, forKey: Self.thresholdAlertsDefaultsKey)
@@ -194,7 +195,7 @@ final class MiBandBridge: ObservableObject {
     }
 
     @Published var periodicSummaryMinutes: Int = {
-        let saved = UserDefaults.standard.integer(forKey: periodicSummaryDefaultsKey)
+        let saved = UserDefaults.standard.integer(forKey: Self.periodicSummaryDefaultsKey)
         return [0, 1, 2, 5].contains(saved) ? saved : 0
     }() {
         didSet {
@@ -226,7 +227,7 @@ final class MiBandBridge: ObservableObject {
 
     // MARK: - Saf Formatlama & Sessiz WAV Üretimi
 
-    static func format(snapshot: MiBandSnapshot, page: MiBandDisplayPage) -> MiBandFormattedPayload {
+    nonisolated static func format(snapshot: MiBandSnapshot, page: MiBandDisplayPage) -> MiBandFormattedPayload {
         guard snapshot.isConnected else {
             return MiBandFormattedPayload(
                 title: "OBD Bagli Degil",
@@ -279,7 +280,7 @@ final class MiBandBridge: ObservableObject {
         )
     }
 
-    static func makeSilentWAVData(durationSeconds: Int = 1, sampleRate: Int = 8000) -> Data {
+    nonisolated static func makeSilentWAVData(durationSeconds: Int = 1, sampleRate: Int = 8000) -> Data {
         let safeDuration = max(1, durationSeconds)
         let safeRate = max(8000, sampleRate)
         let numChannels: UInt16 = 1

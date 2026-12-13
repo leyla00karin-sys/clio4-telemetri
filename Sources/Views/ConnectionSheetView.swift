@@ -192,52 +192,70 @@ struct ConnectionSheetView: View {
             }
             .pickerStyle(.segmented)
 
-            Toggle(
-                isOn: Binding(
-                    get: { store.miBandBridge.isLiveStreamEnabled },
-                    set: { store.setMiBandLiveStreamEnabled($0) }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Canlı Bileklik Akışı (Müzik Ekranı)")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.white)
-                    Text("iPhone cebinizde kilitliyken Hararet, DPF ve Turbo sıcaklıklarını sessiz medya yayınıyla Mi Band 6 Müzik ekranına gönderir. Bileklikteki İleri/Geri tuşları sayfayı değiştirir, Oynat anlık özet atar. (Spotify ile çakışır)")
-                        .font(.caption2)
-                        .foregroundColor(RSTheme.textSecondary)
+            VStack(spacing: 10) {
+                Toggle(
+                    isOn: Binding(
+                        get: { store.miBandBridge.isLiveStreamEnabled },
+                        set: { store.setMiBandLiveStreamEnabled($0) }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Canlı Bileklik Akışı (Müzik Ekranı)")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                        Text("iPhone cebinizde kilitliyken Hararet, DPF ve Turbo sıcaklıklarını sessiz medya yayınıyla Mi Band 6 Müzik ekranına gönderir. Bileklikteki İleri/Geri tuşları sayfayı değiştirir, Oynat anlık özet atar. (Spotify ile çakışır)")
+                            .font(.caption2)
+                            .foregroundColor(RSTheme.textSecondary)
+                    }
                 }
-            }
-            .tint(RSTheme.okGreen)
+                .tint(RSTheme.okGreen)
 
-            Toggle(isOn: $store.miBandBridge.isPocketPollingOnlyInBackground) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Kilitli Ekranda Pil Tasarrufu (Cep Modu)")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.white)
-                    Text("Ekran kapalıyken yalnızca bileklik için gereken ECM sensörlerini düşük hızda okur.")
-                        .font(.caption2)
-                        .foregroundColor(RSTheme.textSecondary)
+                Toggle(
+                    isOn: Binding(
+                        get: { store.miBandBridge.isPocketPollingOnlyInBackground },
+                        set: { store.miBandBridge.isPocketPollingOnlyInBackground = $0 }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Kilitli Ekranda Pil Tasarrufu (Cep Modu)")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                        Text("Ekran kapalıyken yalnızca bileklik için gereken ECM sensörlerini düşük hızda okur.")
+                            .font(.caption2)
+                            .foregroundColor(RSTheme.textSecondary)
+                    }
                 }
-            }
-            .tint(RSTheme.rsYellow)
+                .tint(RSTheme.rsYellow)
 
-            Toggle(isOn: $store.miBandBridge.isThresholdAlertsEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Kritik Sıcaklık Uyarıları (ANCS)")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.white)
-                    Text("Hararet ≥100°C, DPF ≥600°C, Turbo ≥780°C olunca bilekliği titretir (müzik çalarken de çalışır).")
-                        .font(.caption2)
-                        .foregroundColor(RSTheme.textSecondary)
+                Toggle(
+                    isOn: Binding(
+                        get: { store.miBandBridge.isThresholdAlertsEnabled },
+                        set: { store.miBandBridge.isThresholdAlertsEnabled = $0 }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Kritik Sıcaklık Uyarıları (ANCS)")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                        Text("Hararet ≥100°C, DPF ≥600°C, Turbo ≥780°C olunca bilekliği titretir (müzik çalarken de çalışır).")
+                            .font(.caption2)
+                            .foregroundColor(RSTheme.textSecondary)
+                    }
                 }
+                .tint(RSTheme.rsYellow)
             }
-            .tint(RSTheme.rsYellow)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Periyodik Özet Bildirimi")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(RSTheme.textSecondary)
-                Picker("Periyodik Özet Bildirimi", selection: $store.miBandBridge.periodicSummaryMinutes) {
+                Picker(
+                    "Periyodik Özet Bildirimi",
+                    selection: Binding(
+                        get: { store.miBandBridge.periodicSummaryMinutes },
+                        set: { store.miBandBridge.periodicSummaryMinutes = $0 }
+                    )
+                ) {
                     Text("Kapalı").tag(0)
                     Text("1 dk").tag(1)
                     Text("2 dk").tag(2)
