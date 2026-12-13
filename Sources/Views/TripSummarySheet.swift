@@ -429,15 +429,15 @@ struct TripSummarySheet: View {
 
         Task {
             do {
-                let text = try await TripAIAdvisor.requestGeminiCommentary(
+                let result = try await TripAIAdvisor.requestGeminiCommentary(
                     for: targetTrip,
                     fuelPriceTRY: price,
                     apiKey: key
                 )
                 store.tripRecorder.updateTripCommentary(
                     tripID: targetTrip.id,
-                    commentary: text,
-                    model: TripAIAdvisor.geminiModelName
+                    commentary: result.commentary,
+                    model: result.model
                 )
             } catch {
                 aiErrorMessage = error.localizedDescription

@@ -99,7 +99,7 @@ enum TripAIError: LocalizedError {
 }
 
 enum TripAIAdvisor {
-    static let geminiModelName = "gemini-2.5-flash"
+    static let geminiModelName = "gemini-3.5-flash"
 
     static func generateLocalAnalysis(for trip: TripSession, fuelPriceTRY: Double) -> LocalTripAIReport {
         let s = trip.summary
@@ -396,13 +396,44 @@ enum TripAIAdvisor {
         """
     }
 
-    static func requestGeminiCommentary(for trip: TripSession, fuelPriceTRY: Double, apiKey: String) async throws -> String {
+    static func requestGeminiCommentary(
+        for trip: TripSession,
+        fuelPriceTRY: Double,
+        apiKey: String
+    ) async throws -> (commentary: String, model: String) {
         let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanKey.isEmpty else {
             throw TripAIError.emptyAPIKey
         }
 
-        let endpointString = "https://generativelanguage.googleapis.com/v1beta/models/\(geminiModelName):generateContent"
+        let prompt = buildPrompt(for: trip, fuelPriceTRY: fuelPriceTRY)
+        do {
+            let text = try await callGenerateContent(model: geminiModelName, prompt: prompt, apiKey: cleanKey)
+            return (text, geminiModelName)
+        } catch TripAIError.httpError(let code, let detail) where shouldFallbackModel(statusCode: code, detail: detail) {
+            let fallbackModel = await discoverPreferredFlashModel(apiKey: cleanKey)
+            guard fallbackModel != geminiModelName else {
+                throw TripAIError.httpError(code, detail)
+            }
+            let text = try await callGenerateContent(model: fallbackModel, prompt: prompt, apiKey: cleanKey)
+            return (text, fallbackModel)
+        }
+    }
+
+    private static func shouldFallbackModel(statusCode: Int, detail: String) -> Bool {
+        if statusCode == 404 {
+            return true
+        }
+        guard statusCode == 400 else { return false }
+        let lower = detail.lowercased()
+        return lower.contains("deprecated")
+            || lower.contains("not found")
+            || lower.contains("update")
+            || lower.contains("models")
+    }
+
+    private static func callGenerateContent(model: String, prompt: String, apiKey: String) async throws -> String {
+        let endpointString = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent"
         guard let url = URL(string: endpointString) else {
             throw TripAIError.invalidResponse
         }
@@ -411,12 +442,11 @@ enum TripAIAdvisor {
         request.httpMethod = "POST"
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(cleanKey, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
-        let prompt = buildPrompt(for: trip, fuelPriceTRY: fuelPriceTRY)
         let payload = GeminiGenerateRequest(
             contents: [GeminiContent(parts: [GeminiPart(text: prompt)])],
-            generationConfig: GeminiGenerationConfig(temperature: 0.4, maxOutputTokens: 900)
+            generationConfig: GeminiGenerationConfig(maxOutputTokens: 2048)
         )
         request.httpBody = try JSONEncoder().encode(payload)
 
@@ -451,6 +481,59 @@ enum TripAIAdvisor {
         }
     }
 
+    private static func discoverPreferredFlashModel(apiKey: String) async -> String {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models") else {
+            return "gemini-flash-latest"
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return "gemini-flash-latest"
+            }
+            let list = try JSONDecoder().decode(GeminiModelsListResponse.self, from: data)
+            let excludedTokens = ["tts", "audio", "image", "live", "embedding"]
+            let candidates = (list.models ?? []).compactMap { info -> (name: String, score: Int)? in
+                guard info.supportedGenerationMethods?.contains("generateContent") == true else {
+                    return nil
+                }
+                let shortName = info.name.replacingOccurrences(of: "models/", with: "")
+                let lower = shortName.lowercased()
+                guard lower.hasPrefix("gemini-"), lower.contains("flash") else {
+                    return nil
+                }
+                if excludedTokens.contains(where: { lower.contains($0) }) {
+                    return nil
+                }
+                var score = flashVersionScore(lower)
+                if !lower.contains("lite") { score += 50 }
+                if !lower.contains("preview") && !lower.contains("exp") { score += 30 }
+                if lower == "gemini-flash-latest" { score += 20 }
+                return (shortName, score)
+            }
+            return candidates.max(by: { $0.score < $1.score })?.name ?? "gemini-flash-latest"
+        } catch {
+            return "gemini-flash-latest"
+        }
+    }
+
+    private static func flashVersionScore(_ modelName: String) -> Int {
+        let stripped = modelName.replacingOccurrences(of: "gemini-", with: "")
+        let parts = stripped.split(separator: "-", maxSplits: 1)
+        guard let versionPart = parts.first else { return 0 }
+        let nums = versionPart.split(separator: ".").compactMap { Int($0) }
+        if nums.count >= 2 {
+            return nums[0] * 1000 + nums[1] * 100
+        } else if let major = nums.first {
+            return major * 1000
+        }
+        return 0
+    }
+
     private static func buildSummaryParagraph(trip: TripSession, costTRY: Double, score: Int) -> String {
         let s = trip.summary
         let distText = s.distanceKm >= 0.1
@@ -476,8 +559,16 @@ private struct GeminiPart: Encodable {
 }
 
 private struct GeminiGenerationConfig: Encodable {
-    let temperature: Double
     let maxOutputTokens: Int
+}
+
+private struct GeminiModelsListResponse: Decodable {
+    let models: [GeminiModelInfo]?
+}
+
+private struct GeminiModelInfo: Decodable {
+    let name: String
+    let supportedGenerationMethods: [String]?
 }
 
 private struct GeminiGenerateResponse: Decodable {
