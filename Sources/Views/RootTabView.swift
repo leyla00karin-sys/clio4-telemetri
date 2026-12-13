@@ -2,7 +2,6 @@ import SwiftUI
 
 struct RootTabView: View {
     @ObservedObject var store: TelemetryStore
-    @State private var showConnectionSheet = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -13,7 +12,7 @@ struct RootTabView: View {
             }
 
             TabView(selection: $store.selectedTab) {
-                CockpitView(store: store, onOpenConnection: { showConnectionSheet = true })
+                CockpitView(store: store, onOpenConnection: { store.isConnectionSheetPresented = true })
                     .tabItem {
                         Label(AppTab.cockpit.title, systemImage: AppTab.cockpit.icon)
                     }
@@ -46,7 +45,9 @@ struct RootTabView: View {
             .accentColor(RSTheme.rsYellow)
         }
         .background(RSTheme.bgPrimary.ignoresSafeArea())
-        .sheet(isPresented: $showConnectionSheet) {
+        .sheet(isPresented: $store.isConnectionSheetPresented, onDismiss: {
+            store.presentPendingTripSummaryIfNeeded()
+        }) {
             ConnectionSheetView(store: store)
         }
         .sheet(item: $store.completedTripForSummary) { trip in
@@ -57,7 +58,7 @@ struct RootTabView: View {
     private var topStatusBar: some View {
         HStack(spacing: 10) {
             Button {
-                showConnectionSheet = true
+                store.isConnectionSheetPresented = true
             } label: {
                 HStack(spacing: 7) {
                     Circle()
@@ -109,7 +110,7 @@ struct RootTabView: View {
             }
 
             Button {
-                showConnectionSheet = true
+                store.isConnectionSheetPresented = true
             } label: {
                 Image(systemName: "slider.horizontal.3")
                     .font(.subheadline.weight(.semibold))

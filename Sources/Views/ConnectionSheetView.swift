@@ -46,7 +46,10 @@ struct ConnectionSheetView: View {
                 Spacer()
                 if store.connectionState.isConnected {
                     Button("Bağlantıyı Kes") {
-                        Task { await store.disconnect() }
+                        Task {
+                            await store.disconnect()
+                            dismiss()
+                        }
                     }
                     .font(.caption.weight(.bold))
                     .padding(.horizontal, 12)
@@ -198,6 +201,18 @@ struct ConnectionSheetView: View {
                         .font(.caption.weight(.bold))
                         .foregroundColor(.white)
                     Text("Sürüş sırasında iPhone ekranının kapanmasını engeller.")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+            }
+            .tint(RSTheme.rsYellow)
+
+            Toggle(isOn: $store.autoRecordOnBLEConnect) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Araca Bağlanınca Otomatik Kaydet")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                    Text("BLE bağlantısı kurulunca sürüş kaydını otomatik başlatır; bağlantı kesilince kaydedip karneyi açar.")
                         .font(.caption2)
                         .foregroundColor(RSTheme.textSecondary)
                 }

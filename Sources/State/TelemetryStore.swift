@@ -141,6 +141,20 @@ final class TelemetryStore: ObservableObject {
         }
     }
     @Published var completedTripForSummary: TripSession?
+    @Published var isConnectionSheetPresented: Bool = false
+    private var pendingTripSummary: TripSession?
+
+    private static let autoRecordDefaultsKey = "clio4_auto_record_ble"
+    @Published var autoRecordOnBLEConnect: Bool = {
+        if UserDefaults.standard.object(forKey: autoRecordDefaultsKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: autoRecordDefaultsKey)
+    }() {
+        didSet {
+            UserDefaults.standard.set(autoRecordOnBLEConnect, forKey: Self.autoRecordDefaultsKey)
+        }
+    }
     @Published private(set) var hasGeminiAPIKey: Bool = KeychainSecretStore.loadGeminiKey() != nil
 
     @Published var watchedSensorID: String?
@@ -206,6 +220,10 @@ final class TelemetryStore: ObservableObject {
                 self.connectionState = .connectedBLE(device.name)
                 updateIdleTimer()
                 startPollingLoop()
+                if autoRecordOnBLEConnect && !tripRecorder.isRecording {
+                    tripRecorder.startRecording(isDemo: false)
+                    startRecordingTimer()
+                }
             } catch {
                 await bleTransport.disconnect()
                 self.connectionState = .error(error.localizedDescription)
@@ -242,7 +260,7 @@ final class TelemetryStore: ObservableObject {
         stopRecordingTimer()
         if tripRecorder.isRecording {
             if let finished = tripRecorder.stopRecording(fuelPriceTRY: fuelPricePerLiterTRY) {
-                completedTripForSummary = finished
+                queueOrPresentTripSummary(finished)
             }
         }
         await bleTransport.disconnect()
@@ -264,7 +282,7 @@ final class TelemetryStore: ObservableObject {
             stopRecordingTimer()
             if tripRecorder.isRecording {
                 if let finished = tripRecorder.stopRecording(fuelPriceTRY: fuelPricePerLiterTRY) {
-                    completedTripForSummary = finished
+                    queueOrPresentTripSummary(finished)
                 }
             }
             session = nil
@@ -286,11 +304,26 @@ final class TelemetryStore: ObservableObject {
         if tripRecorder.isRecording {
             stopRecordingTimer()
             if let finished = tripRecorder.stopRecording(fuelPriceTRY: fuelPricePerLiterTRY) {
-                completedTripForSummary = finished
+                queueOrPresentTripSummary(finished)
             }
         } else {
             tripRecorder.startRecording(isDemo: connectionState.isDemo)
             startRecordingTimer()
+        }
+    }
+
+    private func queueOrPresentTripSummary(_ trip: TripSession) {
+        if isConnectionSheetPresented {
+            pendingTripSummary = trip
+        } else {
+            completedTripForSummary = trip
+        }
+    }
+
+    func presentPendingTripSummaryIfNeeded() {
+        if let pending = pendingTripSummary {
+            pendingTripSummary = nil
+            completedTripForSummary = pending
         }
     }
 
