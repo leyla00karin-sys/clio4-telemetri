@@ -13,6 +13,7 @@ struct ConnectionSheetView: View {
                 VStack(spacing: 12) {
                     currentStatusCard
                     bleScannerCard
+                    miBandCard
                     demoModeCard
                     preferencesCard
                     consoleCard
@@ -141,6 +142,131 @@ struct ConnectionSheetView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var miBandCard: some View {
+        let isStreamingNow = store.miBandBridge.isLiveStreamEnabled && store.connectionState.isConnected
+        let statusText: String = isStreamingNow ? "YAYINDA" : (store.miBandBridge.isLiveStreamEnabled ? "HAZIR" : "KAPALI")
+        let statusColor: Color = isStreamingNow ? RSTheme.okGreen : (store.miBandBridge.isLiveStreamEnabled ? RSTheme.rsYellow : RSTheme.textMuted)
+
+        return RSCard {
+            HStack {
+                SectionHeaderRow(
+                    title: "Mİ BAND 6 CEP MODU",
+                    icon: "applewatch.radiowaves.left.and.right",
+                    accent: RSTheme.accentBlue
+                )
+                StatusPill(text: statusText, color: statusColor)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("BİLEKLİK EKRANI ÖNİZLEME")
+                    .font(.caption2.weight(.bold))
+                    .foregroundColor(RSTheme.textMuted)
+                Text(store.miBandBridge.lastPushedTitle)
+                    .font(.system(size: 16, weight: .heavy, design: .monospaced))
+                    .foregroundColor(RSTheme.rsYellow)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(store.miBandBridge.lastPushedArtist)
+                    .font(.caption2)
+                    .foregroundColor(RSTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(RSTheme.bgPrimary))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(RSTheme.borderSubtle, lineWidth: 1))
+
+            Picker(
+                "Bileklik Sayfası",
+                selection: Binding(
+                    get: { store.miBandBridge.currentPage },
+                    set: { store.miBandBridge.selectPage($0) }
+                )
+            ) {
+                ForEach(MiBandDisplayPage.allCases) { page in
+                    Text(page.title).tag(page)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Toggle(
+                isOn: Binding(
+                    get: { store.miBandBridge.isLiveStreamEnabled },
+                    set: { store.setMiBandLiveStreamEnabled($0) }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Canlı Bileklik Akışı (Müzik Ekranı)")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                    Text("iPhone cebinizde kilitliyken Hararet, DPF ve Turbo sıcaklıklarını sessiz medya yayınıyla Mi Band 6 Müzik ekranına gönderir. Bileklikteki İleri/Geri tuşları sayfayı değiştirir, Oynat anlık özet atar. (Spotify ile çakışır)")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+            }
+            .tint(RSTheme.okGreen)
+
+            Toggle(isOn: $store.miBandBridge.isPocketPollingOnlyInBackground) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Kilitli Ekranda Pil Tasarrufu (Cep Modu)")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                    Text("Ekran kapalıyken yalnızca bileklik için gereken ECM sensörlerini düşük hızda okur.")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+            }
+            .tint(RSTheme.rsYellow)
+
+            Toggle(isOn: $store.miBandBridge.isThresholdAlertsEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Kritik Sıcaklık Uyarıları (ANCS)")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                    Text("Hararet ≥100°C, DPF ≥600°C, Turbo ≥780°C olunca bilekliği titretir (müzik çalarken de çalışır).")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+            }
+            .tint(RSTheme.rsYellow)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Periyodik Özet Bildirimi")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(RSTheme.textSecondary)
+                Picker("Periyodik Özet Bildirimi", selection: $store.miBandBridge.periodicSummaryMinutes) {
+                    Text("Kapalı").tag(0)
+                    Text("1 dk").tag(1)
+                    Text("2 dk").tag(2)
+                    Text("5 dk").tag(5)
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Button {
+                store.miBandBridge.sendOnDemandSummaryNotification()
+            } label: {
+                Label("Bilekliğe Test Özeti Gönder", systemImage: "bell.badge.fill")
+                    .font(.caption.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(RSTheme.bgElevated)
+                    .foregroundColor(RSTheme.accentBlue)
+                    .cornerRadius(10)
+            }
+
+            if let errorText = store.miBandBridge.lastErrorText {
+                Text(errorText)
+                    .font(.caption2)
+                    .foregroundColor(RSTheme.dangerRed)
+            }
+
+            Text("Zepp Life / Mi Fitness → Uygulama Uyarıları altından 'Clio4 Telemetri'yi açın; Vgate bağlanınca iPhone'u kilitleyip cebinize koyabilirsiniz.")
+                .font(.caption2)
+                .foregroundColor(RSTheme.textMuted)
         }
     }
 

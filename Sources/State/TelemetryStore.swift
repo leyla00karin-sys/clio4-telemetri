@@ -169,9 +169,16 @@ final class TelemetryStore: ObservableObject {
     @Published private(set) var dtcScanProgressText: String = ""
     @Published private(set) var dtcReports: [ECUDTCReport] = []
 
-    // BLE & TripRecorder alt yöneticileri
+    // BLE, TripRecorder & Mi Band 6 alt yöneticileri
     let bleTransport = BLEELM327Transport()
     let tripRecorder = TripRecorder()
+    let miBandBridge = MiBandBridge()
+
+    @Published private(set) var isAppInBackground: Bool = false
+
+    var isMiBandAnyFeatureEnabled: Bool {
+        miBandBridge.isLiveStreamEnabled || miBandBridge.periodicSummaryMinutes > 0 || miBandBridge.isThresholdAlertsEnabled
+    }
 
     private var simTransport: SimulatedELM327Transport?
     private var session: ELM327Session?
@@ -204,6 +211,40 @@ final class TelemetryStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+
+        miBandBridge.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+    }
+
+    func setAppInBackground(_ inBackground: Bool) {
+        isAppInBackground = inBackground
+    }
+
+    func setMiBandLiveStreamEnabled(_ enabled: Bool) {
+        miBandBridge.isLiveStreamEnabled = enabled
+        miBandBridge.syncActivation(isOBDConnected: connectionState.isConnected)
+        pushCurrentMiBandSnapshot(force: true)
+    }
+
+    func toggleMiBandLiveStream() {
+        setMiBandLiveStreamEnabled(!miBandBridge.isLiveStreamEnabled)
+    }
+
+    func pushCurrentMiBandSnapshot(force: Bool = false) {
+        let snapshot = MiBandSnapshot(
+            coolantC: readings["ecm_coolant_temp"]?.value,
+            dpfTempC: readings["ecm_dpf_temp"]?.value,
+            turbineTempC: readings["ecm_turbine_temp"]?.value,
+            dpfSootG: readings["ecm_dpf_soot"]?.value,
+            dpfDiffMbar: readings["ecm_dpf_diff_press"]?.value,
+            rpm: readings["ecm_rpm"]?.value,
+            batteryV: analysis.battery.voltageV ?? analysis.battery.fallbackVoltageV,
+            isRegenActive: analysis.dpf.isRegenActive,
+            isConnected: connectionState.isConnected
+        )
+        miBandBridge.update(snapshot: snapshot, forceNowPlaying: force)
     }
 
     // MARK: - Bağlantı Yönetimi
@@ -219,6 +260,8 @@ final class TelemetryStore: ObservableObject {
                 self.session = newSession
                 self.connectionState = .connectedBLE(device.name)
                 updateIdleTimer()
+                miBandBridge.syncActivation(isOBDConnected: true)
+                pushCurrentMiBandSnapshot(force: true)
                 startPollingLoop()
                 if autoRecordOnBLEConnect && !tripRecorder.isRecording {
                     tripRecorder.startRecording(isDemo: false)
@@ -247,6 +290,8 @@ final class TelemetryStore: ObservableObject {
                 self.session = newSession
                 self.connectionState = .connectedDemo(self.demoScenario)
                 updateIdleTimer()
+                miBandBridge.syncActivation(isOBDConnected: true)
+                pushCurrentMiBandSnapshot(force: true)
                 startPollingLoop()
             } catch {
                 self.connectionState = .error(error.localizedDescription)
@@ -272,6 +317,7 @@ final class TelemetryStore: ObservableObject {
         pollRateHz = 0.0
         skippedECUCount = 0
         wasRegenActive = false
+        miBandBridge.resetSessionState()
         updateIdleTimer()
     }
 
@@ -290,6 +336,7 @@ final class TelemetryStore: ObservableObject {
             pollRateHz = 0.0
             skippedECUCount = 0
             connectionState = .error("BLE bağlantısı kesildi")
+            miBandBridge.resetSessionState()
             updateIdleTimer()
         }
     }
@@ -431,12 +478,30 @@ final class TelemetryStore: ObservableObject {
                 }
 
                 cycleIndex += 1
-                try? await Task.sleep(nanoseconds: self.pollingSpeed.interCyclePauseNs)
+                let pauseNs = isPocketBackgroundPollingActive
+                    ? 900_000_000
+                    : self.pollingSpeed.interCyclePauseNs
+                try? await Task.sleep(nanoseconds: pauseNs)
             }
         }
     }
 
+    private var isPocketBackgroundPollingActive: Bool {
+        isAppInBackground && miBandBridge.isPocketPollingOnlyInBackground && isMiBandAnyFeatureEnabled
+    }
+
     private func groupsForCurrentCycle(cycleIndex: Int) -> [SensorPollGroup] {
+        if isPocketBackgroundPollingActive {
+            var pocketIDs = ["ecm_coolant_temp", "ecm_dpf_temp", "ecm_turbine_temp"]
+            if cycleIndex % 3 == 0 {
+                pocketIDs.append(contentsOf: [
+                    "ecm_dpf_soot", "ecm_dpf_diff_press", "ecm_comb_mode",
+                    "ecm_dpf_state", "ecm_rpm", "ecm_batt_voltage"
+                ])
+            }
+            return SensorCatalog.pollGroups(for: pocketIDs)
+        }
+
         var targetIDs: [String] = []
 
         // Eğer kullanıcı tek bir sensör müfettişi açtıysa onu yüksek öncelikte tut
@@ -541,10 +606,15 @@ final class TelemetryStore: ObservableObject {
             }
         }
 
+        // Bileklik akışı veya periyodik özet aktifken ön planda hangi sekme açık olursa olsun 3 hedef sıcaklığı taze tut
+        if (miBandBridge.isLiveStreamEnabled || miBandBridge.periodicSummaryMinutes > 0) && cycleIndex % 2 == 0 {
+            targetIDs.append(contentsOf: ["ecm_coolant_temp", "ecm_dpf_temp", "ecm_turbine_temp"])
+        }
+
         // Arka plan kritik gözcüler (yalnızca ECM 7E0 — başka ECU'ya geçip hattı yavaşlatmaz)
         if selectedTab != .cockpit && cycleIndex % 6 == 1 {
             targetIDs.append(contentsOf: [
-                "ecm_comb_mode", "ecm_dpf_state", "ecm_dpf_temp", "ecm_dpf_soot", "ecm_coolant_temp"
+                "ecm_comb_mode", "ecm_dpf_state", "ecm_dpf_temp", "ecm_dpf_soot", "ecm_coolant_temp", "ecm_turbine_temp"
             ])
         }
 
@@ -589,6 +659,8 @@ final class TelemetryStore: ObservableObject {
             sendLocalDPFNotification()
         }
         wasRegenActive = regenNow
+
+        pushCurrentMiBandSnapshot(force: false)
     }
 
     private func sendLocalDPFNotification() {

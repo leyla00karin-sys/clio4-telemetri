@@ -511,4 +511,106 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertEqual(decoded.sootDeltaGrams ?? -99, 0.4, accuracy: 0.01)
         XCTAssertNil(decoded.maxTurbineC)
     }
+
+    func testMiBandFormattingAllPagesAndRegenBanner() {
+        let disconnected = MiBandBridge.format(snapshot: .disconnected, page: .thermal)
+        XCTAssertEqual(disconnected.title, "OBD Bagli Degil")
+
+        let normalSnap = MiBandSnapshot(
+            coolantC: 89.4,
+            dpfTempC: 345.2,
+            turbineTempC: 410.8,
+            dpfSootG: 14.35,
+            dpfDiffMbar: 28.0,
+            rpm: 2150.0,
+            batteryV: 14.23,
+            isRegenActive: false,
+            isConnected: true
+        )
+
+        let thermal = MiBandBridge.format(snapshot: normalSnap, page: .thermal)
+        XCTAssertEqual(thermal.title, "H:89° D:345° T:411°")
+        XCTAssertEqual(thermal.artist, "Hararet · DPF · Turbo")
+        XCTAssertEqual(thermal.album, "Clio4 Telemetri")
+        XCTAssertTrue(thermal.notificationBody.contains("Hararet: 89°C"))
+        XCTAssertTrue(thermal.notificationBody.contains("DPF: 345°C"))
+        XCTAssertTrue(thermal.notificationBody.contains("Turbo: 411°C"))
+
+        let dpfPage = MiBandBridge.format(snapshot: normalSnap, page: .dpfDetail)
+        XCTAssertEqual(dpfPage.title, "D:345° K:14.4g F:28mb")
+
+        let enginePage = MiBandBridge.format(snapshot: normalSnap, page: .engineBattery)
+        XCTAssertEqual(enginePage.title, "H:89° 2150R 14.2V")
+
+        let regenSnap = MiBandSnapshot(
+            coolantC: 91.0,
+            dpfTempC: 618.0,
+            turbineTempC: 720.0,
+            dpfSootG: 18.2,
+            dpfDiffMbar: 75.0,
+            rpm: 2400.0,
+            batteryV: 14.1,
+            isRegenActive: true,
+            isConnected: true
+        )
+        let regenThermal = MiBandBridge.format(snapshot: regenSnap, page: .thermal)
+        XCTAssertEqual(regenThermal.title, "[R] H:91° D:618° T:720°")
+        XCTAssertEqual(regenThermal.artist, "REJEN AKTIF · Stop Etmeyin")
+        XCTAssertTrue(regenThermal.notificationBody.contains("DPF REJEN AKTİF!"))
+    }
+
+    func testMiBandSilentWAVGeneration() {
+        let wav = MiBandBridge.makeSilentWAVData(durationSeconds: 1, sampleRate: 8000)
+        // 44 byte header + 8000 samples * 2 bytes/sample = 16044 bytes
+        XCTAssertEqual(wav.count, 16044)
+        XCTAssertEqual(String(decoding: wav.subdata(in: 0..<4), as: UTF8.self), "RIFF")
+        XCTAssertEqual(String(decoding: wav.subdata(in: 8..<12), as: UTF8.self), "WAVE")
+        XCTAssertEqual(String(decoding: wav.subdata(in: 12..<16), as: UTF8.self), "fmt ")
+        XCTAssertEqual(String(decoding: wav.subdata(in: 36..<40), as: UTF8.self), "data")
+        let payload = wav.subdata(in: 44..<wav.count)
+        XCTAssertTrue(payload.allSatisfy { $0 == 0 })
+    }
+
+    func testMiBandThresholdAlertHysteresisAndCooldown() {
+        var evaluator = MiBandAlertEvaluator(cooldownSeconds: 180.0)
+        let t0 = Date()
+
+        let normal = MiBandSnapshot(
+            coolantC: 90, dpfTempC: 350, turbineTempC: 480,
+            dpfSootG: nil, dpfDiffMbar: nil, rpm: nil, batteryV: nil,
+            isRegenActive: false, isConnected: true
+        )
+        XCTAssertTrue(evaluator.evaluate(snapshot: normal, now: t0).isEmpty)
+
+        // İlk eşik aşımı: 3 uyarı da tetiklenmeli
+        let hot = MiBandSnapshot(
+            coolantC: 101, dpfTempC: 615, turbineTempC: 790,
+            dpfSootG: nil, dpfDiffMbar: nil, rpm: nil, batteryV: nil,
+            isRegenActive: true, isConnected: true
+        )
+        let firstEvents = evaluator.evaluate(snapshot: hot, now: t0.addingTimeInterval(10))
+        XCTAssertEqual(firstEvents.count, 3)
+
+        // Histerezis altına inmeden ve bekleme süresi dolmadan tekrar tetiklenmemeli
+        let stillHot = MiBandSnapshot(
+            coolantC: 98, dpfTempC: 580, turbineTempC: 760,
+            dpfSootG: nil, dpfDiffMbar: nil, rpm: nil, batteryV: nil,
+            isRegenActive: true, isConnected: true
+        )
+        XCTAssertTrue(evaluator.evaluate(snapshot: stillHot, now: t0.addingTimeInterval(60)).isEmpty)
+
+        // Cooldown dolsa bile histerezis re-arm eşiğinin altına inmediyse tetiklenmemeli
+        XCTAssertTrue(evaluator.evaluate(snapshot: hot, now: t0.addingTimeInterval(250)).isEmpty)
+
+        // Histerezis altına inip cooldown geçtikten sonra tekrar tetiklenebilmeli
+        let cooled = MiBandSnapshot(
+            coolantC: 94, dpfTempC: 520, turbineTempC: 700,
+            dpfSootG: nil, dpfDiffMbar: nil, rpm: nil, batteryV: nil,
+            isRegenActive: false, isConnected: true
+        )
+        XCTAssertTrue(evaluator.evaluate(snapshot: cooled, now: t0.addingTimeInterval(260)).isEmpty)
+
+        let hotAgain = evaluator.evaluate(snapshot: hot, now: t0.addingTimeInterval(270))
+        XCTAssertEqual(hotAgain.count, 3)
+    }
 }

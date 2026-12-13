@@ -87,6 +87,28 @@ struct RootTabView: View {
 
             if store.connectionState.isConnected {
                 Button {
+                    store.toggleMiBandLiveStream()
+                } label: {
+                    let active = store.miBandBridge.isLiveStreamEnabled
+                    HStack(spacing: 5) {
+                        Image(systemName: "applewatch.radiowaves.left.and.right")
+                            .font(.caption.weight(.bold))
+                        Text("Band")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundColor(active ? RSTheme.okGreen : RSTheme.textSecondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(RSTheme.bgCard))
+                    .overlay(
+                        Capsule().strokeBorder(
+                            active ? RSTheme.okGreen.opacity(0.6) : RSTheme.borderSubtle,
+                            lineWidth: 1
+                        )
+                    )
+                }
+
+                Button {
                     store.toggleRecording()
                 } label: {
                     HStack(spacing: 6) {
