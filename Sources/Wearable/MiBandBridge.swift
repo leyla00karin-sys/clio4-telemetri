@@ -166,36 +166,36 @@ final class MiBandBridge: ObservableObject {
     private static let thresholdAlertsDefaultsKey = "clio4_miband_threshold_alerts"
     private static let periodicSummaryDefaultsKey = "clio4_miband_periodic_summary_min"
 
-    @Published var isLiveStreamEnabled: Bool = UserDefaults.standard.bool(forKey: Self.liveStreamDefaultsKey) {
+    @Published var isLiveStreamEnabled: Bool = UserDefaults.standard.bool(forKey: MiBandBridge.liveStreamDefaultsKey) {
         didSet {
-            UserDefaults.standard.set(isLiveStreamEnabled, forKey: Self.liveStreamDefaultsKey)
+            UserDefaults.standard.set(isLiveStreamEnabled, forKey: MiBandBridge.liveStreamDefaultsKey)
         }
     }
 
     @Published var isPocketPollingOnlyInBackground: Bool = {
-        if UserDefaults.standard.object(forKey: Self.pocketPollingDefaultsKey) == nil {
+        if UserDefaults.standard.object(forKey: MiBandBridge.pocketPollingDefaultsKey) == nil {
             return true
         }
-        return UserDefaults.standard.bool(forKey: Self.pocketPollingDefaultsKey)
+        return UserDefaults.standard.bool(forKey: MiBandBridge.pocketPollingDefaultsKey)
     }() {
         didSet {
-            UserDefaults.standard.set(isPocketPollingOnlyInBackground, forKey: Self.pocketPollingDefaultsKey)
+            UserDefaults.standard.set(isPocketPollingOnlyInBackground, forKey: MiBandBridge.pocketPollingDefaultsKey)
         }
     }
 
     @Published var isThresholdAlertsEnabled: Bool = {
-        if UserDefaults.standard.object(forKey: Self.thresholdAlertsDefaultsKey) == nil {
+        if UserDefaults.standard.object(forKey: MiBandBridge.thresholdAlertsDefaultsKey) == nil {
             return true
         }
-        return UserDefaults.standard.bool(forKey: Self.thresholdAlertsDefaultsKey)
+        return UserDefaults.standard.bool(forKey: MiBandBridge.thresholdAlertsDefaultsKey)
     }() {
         didSet {
-            UserDefaults.standard.set(isThresholdAlertsEnabled, forKey: Self.thresholdAlertsDefaultsKey)
+            UserDefaults.standard.set(isThresholdAlertsEnabled, forKey: MiBandBridge.thresholdAlertsDefaultsKey)
         }
     }
 
     @Published var periodicSummaryMinutes: Int = {
-        let saved = UserDefaults.standard.integer(forKey: Self.periodicSummaryDefaultsKey)
+        let saved = UserDefaults.standard.integer(forKey: MiBandBridge.periodicSummaryDefaultsKey)
         return [0, 1, 2, 5].contains(saved) ? saved : 0
     }() {
         didSet {
@@ -204,7 +204,7 @@ final class MiBandBridge: ObservableObject {
                 periodicSummaryMinutes = valid
                 return
             }
-            UserDefaults.standard.set(valid, forKey: Self.periodicSummaryDefaultsKey)
+            UserDefaults.standard.set(valid, forKey: MiBandBridge.periodicSummaryDefaultsKey)
         }
     }
 
