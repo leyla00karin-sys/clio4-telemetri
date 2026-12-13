@@ -55,6 +55,7 @@ targets:
     dependencies:
       - sdk: CoreBluetooth.framework
       - sdk: Charts.framework
+      - sdk: Security.framework
       - sdk: UserNotifications.framework
       - sdk: UniformTypeIdentifiers.framework
 

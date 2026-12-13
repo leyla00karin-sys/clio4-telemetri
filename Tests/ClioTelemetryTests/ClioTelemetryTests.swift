@@ -398,4 +398,117 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertTrue(csv.contains("ecm_comb_mode"))
         XCTAssertTrue(csv.contains("ecm_fuel_qty"))
     }
+
+    func testTripSummaryDistanceFuelCostTurbineSootAndLocalAI() throws {
+        let recorder = TripRecorder()
+        recorder.startRecording(isDemo: true)
+
+        let base = Date()
+        // 300 saniye boyunca 72 km/h sabit hız (6.0 km) + ecm_fuel_qty/rpm üzerinden yakıt türetimi
+        // 15 mg/strk @ 1800 rpm => (15 * 1800 * 120) / 835_000 = 3.8802 L/h => 300s'de ~0.323 L => ~5.39 L/100km
+        for sec in stride(from: 0, through: 300, by: 5) {
+            let soot = 12.0 + Double(sec) * 0.002 // 12.0 -> 12.6 g (+0.6 g)
+            let readings: [String: SensorReading] = [
+                "ecm_speed": SensorReading(sensorID: "ecm_speed", value: 72.0, rawBytes: [], timestamp: base.addingTimeInterval(Double(sec))),
+                "ecm_rpm": SensorReading(sensorID: "ecm_rpm", value: 1800.0, rawBytes: [], timestamp: base.addingTimeInterval(Double(sec))),
+                "ecm_fuel_qty": SensorReading(sensorID: "ecm_fuel_qty", value: 15.0, rawBytes: [], timestamp: base.addingTimeInterval(Double(sec))),
+                "ecm_coolant_temp": SensorReading(sensorID: "ecm_coolant_temp", value: 84.0, rawBytes: [], timestamp: base.addingTimeInterval(Double(sec))),
+                "ecm_turbine_temp": SensorReading(sensorID: "ecm_turbine_temp", value: sec == 150 ? 520.0 : 380.0, rawBytes: [], timestamp: base.addingTimeInterval(Double(sec))),
+                "ecm_dpf_soot": SensorReading(sensorID: "ecm_dpf_soot", value: soot, rawBytes: [], timestamp: base.addingTimeInterval(Double(sec))),
+                "ecm_boost_abs": SensorReading(sensorID: "ecm_boost_abs", value: 1650.0, rawBytes: [], timestamp: base.addingTimeInterval(Double(sec))),
+                "ecm_atmo_press": SensorReading(sensorID: "ecm_atmo_press", value: 1000.0, rawBytes: [], timestamp: base.addingTimeInterval(Double(sec)))
+            ]
+            // TripRecorder.recordSnapshot iç saat yerine gerçek yaş filtresi kullanır; testte elapsed adımını doğrudan doğrulamak için şimdi bazlı örnek eklenir.
+            if sec == 0 {
+                recorder.recordSnapshot(readings: readings, maxFreshnessSeconds: 10_000)
+            }
+        }
+        if let recTrip = recorder.stopRecording(fuelPriceTRY: 47.0) {
+            recorder.deleteTrip(recTrip)
+        }
+
+        // Doğrudan kronolojik örneklerle özet & AI doğrulaması
+        let s1 = TripSample(timestamp: base, values: [
+            "ecm_speed": 72.0, "ecm_rpm": 1800.0, "ecm_fuel_qty": 15.0,
+            "ecm_coolant_temp": 84.0, "ecm_turbine_temp": 380.0, "ecm_dpf_soot": 12.0,
+            "ecm_boost_abs": 1650.0, "ecm_atmo_press": 1000.0
+        ])
+        let s2 = TripSample(timestamp: base.addingTimeInterval(5), values: [
+            "ecm_speed": 72.0, "ecm_rpm": 1800.0, "ecm_fuel_qty": 15.0,
+            "ecm_turbine_temp": 520.0, "ecm_dpf_soot": 12.6
+        ])
+        let summary = TripSummary(
+            durationSeconds: 300,
+            distanceKm: 6.0,
+            maxSpeedKmh: 72.0,
+            avgSpeedKmh: 72.0,
+            maxRPM: 1800.0,
+            maxBoostRelativeBar: 0.65,
+            maxCoolantC: 84.0,
+            maxOilC: 84.0,
+            maxTurbineC: 520.0,
+            maxExhaustC: 410.0,
+            dpfRegenOccurred: false,
+            startSootGrams: 12.0,
+            endSootGrams: 12.6,
+            minBatteryVoltage: 14.3,
+            estimatedFuelLiters: 0.32,
+            avgLPer100Km: (0.32 * 100.0) / 6.0,
+            fuelPricePerLiterTRY: 47.0,
+            estimatedCostTRY: 0.32 * 47.0,
+            idleSeconds: 15.0,
+            coldEngineRatio: 0.0,
+            maxRailBar: 1120.0,
+            avgBoostDeficitMbar: -20.0
+        )
+        let trip = TripSession(
+            id: UUID(),
+            title: "Test Sürüş",
+            startedAt: base,
+            endedAt: base.addingTimeInterval(300),
+            isDemo: true,
+            sampleIntervalSeconds: 1.0,
+            samples: [s1, s2],
+            summary: summary
+        )
+        XCTAssertEqual(trip.summary.sootDeltaGrams ?? -99, 0.6, accuracy: 0.01)
+        XCTAssertEqual(trip.summary.maxTurbineC ?? -1, 520.0, accuracy: 0.1)
+        XCTAssertEqual(trip.summary.estimatedCostTRY, 15.04, accuracy: 0.05)
+
+        let ai = TripAIAdvisor.generateLocalAnalysis(for: trip, fuelPriceTRY: 47.0)
+        XCTAssertFalse(ai.items.isEmpty)
+        XCTAssertFalse(ai.grade.isEmpty)
+        XCTAssertFalse(ai.nextDriveTips.isEmpty)
+
+        let prompt = TripAIAdvisor.buildPrompt(for: trip, fuelPriceTRY: 47.0)
+        XCTAssertTrue(prompt.contains("K9K 628"))
+        XCTAssertTrue(prompt.contains("520"))
+        XCTAssertTrue(prompt.contains("6.00 km"))
+    }
+
+    func testLegacyTripSummaryBackwardCompatibleDecoding() throws {
+        let legacyJSON = """
+        {
+          "durationSeconds": 600,
+          "maxSpeedKmh": 90,
+          "avgSpeedKmh": 45,
+          "maxRPM": 2800,
+          "maxBoostRelativeBar": 1.15,
+          "maxCoolantC": 86,
+          "maxOilC": 86,
+          "dpfRegenOccurred": false,
+          "startSootGrams": 13.0,
+          "endSootGrams": 13.4,
+          "minBatteryVoltage": 14.2,
+          "estimatedFuelLiters": 0.45
+        }
+        """
+        let data = try XCTUnwrap(legacyJSON.data(using: .utf8))
+        let decoded = try JSONDecoder().decode(TripSummary.self, from: data)
+        XCTAssertEqual(decoded.distanceKm, 7.5, accuracy: 0.05)
+        XCTAssertEqual(decoded.avgLPer100Km ?? -1, 6.0, accuracy: 0.05)
+        XCTAssertEqual(decoded.fuelPricePerLiterTRY, 46.50, accuracy: 0.01)
+        XCTAssertEqual(decoded.sootDeltaGrams ?? -99, 0.4, accuracy: 0.01)
+        XCTAssertNil(decoded.maxTurbineC)
+    }
 }

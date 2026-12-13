@@ -49,6 +49,9 @@ struct RootTabView: View {
         .sheet(isPresented: $showConnectionSheet) {
             ConnectionSheetView(store: store)
         }
+        .sheet(item: $store.completedTripForSummary) { trip in
+            TripSummarySheet(trip: trip, store: store)
+        }
     }
 
     private var topStatusBar: some View {

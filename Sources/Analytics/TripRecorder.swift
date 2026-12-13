@@ -58,7 +58,7 @@ final class TripRecorder: ObservableObject {
     }
 
     @discardableResult
-    func stopRecording() -> TripSession? {
+    func stopRecording(fuelPriceTRY: Double = 46.50) -> TripSession? {
         guard isRecording, let started = startedAt else { return nil }
         let ended = Date()
         isRecording = false
@@ -70,7 +70,11 @@ final class TripRecorder: ObservableObject {
             return nil
         }
 
-        let summary = buildSummary(samples: activeSamples, duration: max(1, ended.timeIntervalSince(started)))
+        let summary = buildSummary(
+            samples: activeSamples,
+            duration: max(1, ended.timeIntervalSince(started)),
+            fuelPriceTRY: fuelPriceTRY
+        )
         let formatter = DateFormatter()
         formatter.dateFormat = "dd MMM HH:mm"
         let prefix = isDemoSession ? "Demo Sürüş" : "Clio4 Sürüş"
@@ -91,6 +95,18 @@ final class TripRecorder: ObservableObject {
         sampleCount = 0
         activeSamples.removeAll()
         return session
+    }
+
+    @discardableResult
+    func updateTripCommentary(tripID: UUID, commentary: String, model: String) -> TripSession? {
+        guard let idx = savedTrips.firstIndex(where: { $0.id == tripID }) else { return nil }
+        var updated = savedTrips[idx]
+        updated.aiCommentary = commentary
+        updated.aiCommentaryModel = model
+        updated.aiCommentaryDate = Date()
+        savedTrips[idx] = updated
+        saveTrip(updated)
+        return updated
     }
 
     func deleteTrip(_ trip: TripSession) {
@@ -147,25 +163,21 @@ final class TripRecorder: ObservableObject {
         savedTrips = loaded.sorted { $0.startedAt > $1.startedAt }
     }
 
-    private func buildSummary(samples: [TripSample], duration: TimeInterval) -> TripSummary {
-        let speeds = samples.compactMap { $0.values["ecm_speed"] }
-        let rpms = samples.compactMap { $0.values["ecm_rpm"] }
-        let coolants = samples.compactMap { $0.values["ecm_coolant_temp"] }
-        let oils = samples.compactMap { $0.values["ecm_oil_temp"] }
-        let soots = samples.compactMap { $0.values["ecm_dpf_soot"] }
-        let volts = samples.compactMap {
+    private func buildSummary(samples: [TripSample], duration: TimeInterval, fuelPriceTRY: Double) -> TripSummary {
+        let sorted = samples.sorted { $0.timestamp < $1.timestamp }
+        let speeds = sorted.compactMap { $0.values["ecm_speed"] }
+        let rpms = sorted.compactMap { $0.values["ecm_rpm"] }
+        let coolants = sorted.compactMap { $0.values["ecm_coolant_temp"] }
+        let oils = sorted.compactMap { $0.values["ecm_oil_temp"] }
+        let turbines = sorted.compactMap { $0.values["ecm_turbine_temp"] }
+        let exhausts = sorted.compactMap { $0.values["ecm_dpf_temp"] }
+        let rails = sorted.compactMap { $0.values["ecm_rail_press"] }
+        let soots = sorted.compactMap { $0.values["ecm_dpf_soot"] }
+        let volts = sorted.compactMap {
             $0.values["emm_voltage"] ?? $0.values["ecm_batt_voltage"] ?? $0.values["bcm_voltage"] ?? $0.values["cluster_voltage"]
         }
 
-        var maxRelBoost = 0.0
-        for s in samples {
-            if let b = s.values["ecm_boost_abs"] {
-                let atmo = s.values["ecm_atmo_press"] ?? 1013.0
-                maxRelBoost = max(maxRelBoost, (b - atmo) / 1000.0)
-            }
-        }
-
-        let regenHappened = samples.contains { sample in
+        let regenHappened = sorted.contains { sample in
             let temp = sample.values["ecm_dpf_temp"]
             let combMode = sample.values["ecm_comb_mode"].map { Int($0.rounded()) }
             let dpfState = sample.values["ecm_dpf_state"].map { Int($0.rounded()) }
@@ -176,28 +188,114 @@ final class TripRecorder: ObservableObject {
             return (temp ?? 0) > 530
         }
 
-        var fuelLiters = 0.0
-        if samples.count >= 2 {
-            for i in 1..<samples.count {
-                let dtHours = samples[i].timestamp.timeIntervalSince(samples[i - 1].timestamp) / 3600.0
-                let rate = samples[i].values["ecm_fuel_rate"] ?? 0
-                fuelLiters += rate * dtHours
+        var lastSeen: [String: (value: Double, ts: Date)] = [:]
+        func freshVal(_ key: String, at ts: Date, maxAge: TimeInterval = 5.0) -> Double? {
+            guard let entry = lastSeen[key], ts.timeIntervalSince(entry.ts) <= maxAge else {
+                return nil
             }
+            return entry.value
         }
+
+        var distanceKm = 0.0
+        var fuelLiters = 0.0
+        var idleSeconds: TimeInterval = 0.0
+        var maxRelBoost = 0.0
+        var boostDeficitSum = 0.0
+        var boostDeficitCount = 0
+        var prevSpeedForStep: Double?
+        var prevTimestamp: Date?
+
+        for sample in sorted {
+            let ts = sample.timestamp
+            for (k, v) in sample.values {
+                lastSeen[k] = (v, ts)
+            }
+
+            let curSpeed = freshVal("ecm_speed", at: ts)
+            let curRPM = freshVal("ecm_rpm", at: ts)
+
+            if let prevTS = prevTimestamp {
+                let dtSec = min(5.0, max(0.0, ts.timeIntervalSince(prevTS)))
+                let dtHours = dtSec / 3600.0
+
+                if let curSpd = curSpeed {
+                    let prevSpd = prevSpeedForStep ?? curSpd
+                    distanceKm += ((prevSpd + curSpd) * 0.5) * dtHours
+                }
+
+                let directRate = freshVal("ecm_fuel_rate", at: ts)
+                let derivedRate: Double? = {
+                    if let mgStrk = freshVal("ecm_fuel_qty", at: ts), let rpmVal = curRPM {
+                        return (mgStrk * rpmVal * 120.0) / 835_000.0
+                    }
+                    return nil
+                }()
+                if let rate = directRate ?? derivedRate, rate >= 0 {
+                    fuelLiters += rate * dtHours
+                }
+
+                if let curSpd = curSpeed, let rpmVal = curRPM, curSpd < 1.5, rpmVal > 400 {
+                    idleSeconds += dtSec
+                }
+            }
+
+            if let b = sample.values["ecm_boost_abs"] ?? freshVal("ecm_boost_abs", at: ts, maxAge: 2.0) {
+                let atmo = lastSeen["ecm_atmo_press"]?.value ?? 1013.0
+                maxRelBoost = max(maxRelBoost, (b - atmo) / 1000.0)
+            }
+
+            if let pedal = freshVal("ecm_pedal_pos", at: ts, maxAge: 3.0), pedal > 25,
+               let bAbs = freshVal("ecm_boost_abs", at: ts, maxAge: 3.0),
+               let bTgt = freshVal("ecm_boost_target", at: ts, maxAge: 3.0) {
+                boostDeficitSum += (bAbs - bTgt)
+                boostDeficitCount += 1
+            }
+
+            if let curSpeed {
+                prevSpeedForStep = curSpeed
+            }
+            prevTimestamp = ts
+        }
+
+        let avgSpeed = speeds.isEmpty ? 0 : speeds.reduce(0, +) / Double(speeds.count)
+        if distanceKm == 0, avgSpeed > 0 {
+            distanceKm = (avgSpeed * duration) / 3600.0
+        }
+
+        let avgL100: Double? = (distanceKm >= 0.2 && fuelLiters > 0)
+            ? min(45.0, (fuelLiters * 100.0) / distanceKm)
+            : nil
+        let estimatedCost = fuelLiters * fuelPriceTRY
+        let coldRatio = coolants.isEmpty
+            ? 0.0
+            : Double(coolants.filter { $0 < 70.0 }.count) / Double(coolants.count)
+        let avgBoostDeficit = boostDeficitCount > 0
+            ? boostDeficitSum / Double(boostDeficitCount)
+            : nil
 
         return TripSummary(
             durationSeconds: duration,
+            distanceKm: distanceKm,
             maxSpeedKmh: speeds.max() ?? 0,
-            avgSpeedKmh: speeds.isEmpty ? 0 : speeds.reduce(0, +) / Double(speeds.count),
+            avgSpeedKmh: avgSpeed,
             maxRPM: rpms.max() ?? 0,
             maxBoostRelativeBar: maxRelBoost,
             maxCoolantC: coolants.max() ?? 0,
             maxOilC: oils.max() ?? 0,
+            maxTurbineC: turbines.max(),
+            maxExhaustC: exhausts.max(),
             dpfRegenOccurred: regenHappened,
             startSootGrams: soots.first,
             endSootGrams: soots.last,
             minBatteryVoltage: volts.min(),
-            estimatedFuelLiters: fuelLiters
+            estimatedFuelLiters: fuelLiters,
+            avgLPer100Km: avgL100,
+            fuelPricePerLiterTRY: fuelPriceTRY,
+            estimatedCostTRY: estimatedCost,
+            idleSeconds: idleSeconds,
+            coldEngineRatio: coldRatio,
+            maxRailBar: rails.max(),
+            avgBoostDeficitMbar: avgBoostDeficit
         )
     }
 }

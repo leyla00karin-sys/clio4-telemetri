@@ -126,6 +126,23 @@ final class TelemetryStore: ObservableObject {
         }
     }
 
+    private static let fuelPriceDefaultsKey = "clio4_fuel_price_try"
+    @Published var fuelPricePerLiterTRY: Double = {
+        let saved = UserDefaults.standard.double(forKey: fuelPriceDefaultsKey)
+        return saved >= 1.0 && saved <= 500.0 ? saved : 46.50
+    }() {
+        didSet {
+            let clamped = min(500.0, max(1.0, fuelPricePerLiterTRY))
+            if clamped != fuelPricePerLiterTRY {
+                fuelPricePerLiterTRY = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.fuelPriceDefaultsKey)
+        }
+    }
+    @Published var completedTripForSummary: TripSession?
+    @Published private(set) var hasGeminiAPIKey: Bool = KeychainSecretStore.loadGeminiKey() != nil
+
     @Published var watchedSensorID: String?
     @Published var selectedChartSensorIDs: [String] = [
         "ecm_rpm", "ecm_boost_abs", "ecm_rail_press", "ecm_dpf_temp"
@@ -224,7 +241,9 @@ final class TelemetryStore: ObservableObject {
         pollingTask = nil
         stopRecordingTimer()
         if tripRecorder.isRecording {
-            tripRecorder.stopRecording()
+            if let finished = tripRecorder.stopRecording(fuelPriceTRY: fuelPricePerLiterTRY) {
+                completedTripForSummary = finished
+            }
         }
         await bleTransport.disconnect()
         await simTransport?.disconnect()
@@ -244,7 +263,9 @@ final class TelemetryStore: ObservableObject {
             pollingTask = nil
             stopRecordingTimer()
             if tripRecorder.isRecording {
-                tripRecorder.stopRecording()
+                if let finished = tripRecorder.stopRecording(fuelPriceTRY: fuelPricePerLiterTRY) {
+                    completedTripForSummary = finished
+                }
             }
             session = nil
             pollCycleMs = 0
@@ -264,11 +285,28 @@ final class TelemetryStore: ObservableObject {
     func toggleRecording() {
         if tripRecorder.isRecording {
             stopRecordingTimer()
-            tripRecorder.stopRecording()
+            if let finished = tripRecorder.stopRecording(fuelPriceTRY: fuelPricePerLiterTRY) {
+                completedTripForSummary = finished
+            }
         } else {
             tripRecorder.startRecording(isDemo: connectionState.isDemo)
             startRecordingTimer()
         }
+    }
+
+    func saveGeminiAPIKey(_ key: String) -> Bool {
+        let saved = KeychainSecretStore.saveGeminiKey(key)
+        hasGeminiAPIKey = KeychainSecretStore.loadGeminiKey() != nil
+        return saved
+    }
+
+    func clearGeminiAPIKey() {
+        KeychainSecretStore.deleteGeminiKey()
+        hasGeminiAPIKey = false
+    }
+
+    func currentGeminiAPIKey() -> String? {
+        KeychainSecretStore.loadGeminiKey()
     }
 
     private func startRecordingTimer() {

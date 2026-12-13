@@ -4,6 +4,8 @@ struct ConnectionSheetView: View {
     @ObservedObject var store: TelemetryStore
     @Environment(\.dismiss) private var dismiss
     @State private var showConsole: Bool = false
+    @State private var apiKeyInput: String = ""
+    @State private var apiKeyFeedback: String?
 
     var body: some View {
         NavigationView {
@@ -201,6 +203,89 @@ struct ConnectionSheetView: View {
                 }
             }
             .tint(RSTheme.rsYellow)
+
+            Divider().background(RSTheme.borderSubtle)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Motorin Litre Fiyatı")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                    Text("Sürüş sonu maliyet karnesi için kullanılır.")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+                Spacer()
+                Stepper(
+                    String(format: "%.2f ₺/L", store.fuelPricePerLiterTRY),
+                    value: $store.fuelPricePerLiterTRY,
+                    in: 1.0...200.0,
+                    step: 0.50
+                )
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundColor(RSTheme.rsYellow)
+                .fixedSize()
+            }
+
+            Divider().background(RSTheme.borderSubtle)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Gemini AI Anahtarı (Opsiyonel)")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    StatusPill(
+                        text: store.hasGeminiAPIKey ? "Kayıtlı (Keychain)" : "Eklenmedi",
+                        color: store.hasGeminiAPIKey ? RSTheme.okGreen : RSTheme.textMuted
+                    )
+                }
+                Text("İsteğe bağlı: Google AI Studio API anahtarı eklerseniz sürüş sonunda tek dokunuşla bulut AI yorumu alabilirsiniz; anahtarsız da yerleşik K9K 628 AI ve kopyalanabilir prompt çalışır.")
+                    .font(.caption2)
+                    .foregroundColor(RSTheme.textSecondary)
+
+                HStack(spacing: 8) {
+                    SecureField("AIza... API Anahtarı", text: $apiKeyInput)
+                        .textFieldStyle(.plain)
+                        .font(.caption.monospaced())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(RSTheme.bgElevated))
+
+                    Button("Kaydet") {
+                        if store.saveGeminiAPIKey(apiKeyInput) {
+                            apiKeyInput = ""
+                            apiKeyFeedback = "Anahtar Keychain'e güvenle kaydedildi."
+                        } else {
+                            apiKeyFeedback = "Geçerli bir API anahtarı girin."
+                        }
+                    }
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(RSTheme.rsYellow)
+                    .foregroundColor(.black)
+                    .cornerRadius(8)
+
+                    if store.hasGeminiAPIKey {
+                        Button("Sil") {
+                            store.clearGeminiAPIKey()
+                            apiKeyFeedback = "Kayıtlı anahtar silindi."
+                        }
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(RSTheme.dangerRed.opacity(0.2))
+                        .foregroundColor(RSTheme.dangerRed)
+                        .cornerRadius(8)
+                    }
+                }
+                if let apiKeyFeedback {
+                    Text(apiKeyFeedback)
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.accentBlue)
+                }
+            }
         }
     }
 

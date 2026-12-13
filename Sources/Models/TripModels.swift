@@ -14,17 +14,153 @@ struct TripSample: Identifiable, Codable, Hashable {
 
 struct TripSummary: Codable, Hashable {
     let durationSeconds: TimeInterval
+    let distanceKm: Double
     let maxSpeedKmh: Double
     let avgSpeedKmh: Double
     let maxRPM: Double
     let maxBoostRelativeBar: Double
     let maxCoolantC: Double
     let maxOilC: Double
+    let maxTurbineC: Double?
+    let maxExhaustC: Double?
     let dpfRegenOccurred: Bool
     let startSootGrams: Double?
     let endSootGrams: Double?
     let minBatteryVoltage: Double?
     let estimatedFuelLiters: Double
+    let avgLPer100Km: Double?
+    let fuelPricePerLiterTRY: Double
+    let estimatedCostTRY: Double
+    let idleSeconds: TimeInterval
+    let coldEngineRatio: Double
+    let maxRailBar: Double?
+    let avgBoostDeficitMbar: Double?
+
+    var sootDeltaGrams: Double? {
+        guard let start = startSootGrams, let end = endSootGrams else { return nil }
+        return end - start
+    }
+
+    init(
+        durationSeconds: TimeInterval,
+        distanceKm: Double = 0,
+        maxSpeedKmh: Double,
+        avgSpeedKmh: Double,
+        maxRPM: Double,
+        maxBoostRelativeBar: Double,
+        maxCoolantC: Double,
+        maxOilC: Double,
+        maxTurbineC: Double? = nil,
+        maxExhaustC: Double? = nil,
+        dpfRegenOccurred: Bool,
+        startSootGrams: Double?,
+        endSootGrams: Double?,
+        minBatteryVoltage: Double?,
+        estimatedFuelLiters: Double,
+        avgLPer100Km: Double? = nil,
+        fuelPricePerLiterTRY: Double = 46.50,
+        estimatedCostTRY: Double? = nil,
+        idleSeconds: TimeInterval = 0,
+        coldEngineRatio: Double = 0,
+        maxRailBar: Double? = nil,
+        avgBoostDeficitMbar: Double? = nil
+    ) {
+        self.durationSeconds = durationSeconds
+        self.distanceKm = distanceKm
+        self.maxSpeedKmh = maxSpeedKmh
+        self.avgSpeedKmh = avgSpeedKmh
+        self.maxRPM = maxRPM
+        self.maxBoostRelativeBar = maxBoostRelativeBar
+        self.maxCoolantC = maxCoolantC
+        self.maxOilC = maxOilC
+        self.maxTurbineC = maxTurbineC
+        self.maxExhaustC = maxExhaustC
+        self.dpfRegenOccurred = dpfRegenOccurred
+        self.startSootGrams = startSootGrams
+        self.endSootGrams = endSootGrams
+        self.minBatteryVoltage = minBatteryVoltage
+        self.estimatedFuelLiters = estimatedFuelLiters
+        self.avgLPer100Km = avgLPer100Km
+        self.fuelPricePerLiterTRY = fuelPricePerLiterTRY
+        self.estimatedCostTRY = estimatedCostTRY ?? (estimatedFuelLiters * fuelPricePerLiterTRY)
+        self.idleSeconds = idleSeconds
+        self.coldEngineRatio = coldEngineRatio
+        self.maxRailBar = maxRailBar
+        self.avgBoostDeficitMbar = avgBoostDeficitMbar
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case durationSeconds
+        case distanceKm
+        case maxSpeedKmh
+        case avgSpeedKmh
+        case maxRPM
+        case maxBoostRelativeBar
+        case maxCoolantC
+        case maxOilC
+        case maxTurbineC
+        case maxExhaustC
+        case dpfRegenOccurred
+        case startSootGrams
+        case endSootGrams
+        case minBatteryVoltage
+        case estimatedFuelLiters
+        case avgLPer100Km
+        case fuelPricePerLiterTRY
+        case estimatedCostTRY
+        case idleSeconds
+        case coldEngineRatio
+        case maxRailBar
+        case avgBoostDeficitMbar
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let dur = try c.decode(TimeInterval.self, forKey: .durationSeconds)
+        let maxSpd = try c.decode(Double.self, forKey: .maxSpeedKmh)
+        let avgSpd = try c.decode(Double.self, forKey: .avgSpeedKmh)
+        let maxRpmVal = try c.decode(Double.self, forKey: .maxRPM)
+        let maxBoost = try c.decode(Double.self, forKey: .maxBoostRelativeBar)
+        let maxCool = try c.decode(Double.self, forKey: .maxCoolantC)
+        let maxOil = try c.decode(Double.self, forKey: .maxOilC)
+        let regen = try c.decode(Bool.self, forKey: .dpfRegenOccurred)
+        let startSoot = try c.decodeIfPresent(Double.self, forKey: .startSootGrams)
+        let endSoot = try c.decodeIfPresent(Double.self, forKey: .endSootGrams)
+        let minVolt = try c.decodeIfPresent(Double.self, forKey: .minBatteryVoltage)
+        let fuelL = try c.decode(Double.self, forKey: .estimatedFuelLiters)
+
+        let decodedDist = try c.decodeIfPresent(Double.self, forKey: .distanceKm)
+            ?? ((avgSpd * dur) / 3600.0)
+        let decodedPrice = try c.decodeIfPresent(Double.self, forKey: .fuelPricePerLiterTRY)
+            ?? 46.50
+        let decodedCost = try c.decodeIfPresent(Double.self, forKey: .estimatedCostTRY)
+            ?? (fuelL * decodedPrice)
+        let decodedL100 = try c.decodeIfPresent(Double.self, forKey: .avgLPer100Km)
+            ?? ((decodedDist >= 0.2 && fuelL > 0) ? min(45.0, (fuelL * 100.0) / decodedDist) : nil)
+
+        self.durationSeconds = dur
+        self.distanceKm = decodedDist
+        self.maxSpeedKmh = maxSpd
+        self.avgSpeedKmh = avgSpd
+        self.maxRPM = maxRpmVal
+        self.maxBoostRelativeBar = maxBoost
+        self.maxCoolantC = maxCool
+        self.maxOilC = maxOil
+        self.maxTurbineC = try c.decodeIfPresent(Double.self, forKey: .maxTurbineC)
+        self.maxExhaustC = try c.decodeIfPresent(Double.self, forKey: .maxExhaustC)
+        self.dpfRegenOccurred = regen
+        self.startSootGrams = startSoot
+        self.endSootGrams = endSoot
+        self.minBatteryVoltage = minVolt
+        self.estimatedFuelLiters = fuelL
+        self.avgLPer100Km = decodedL100
+        self.fuelPricePerLiterTRY = decodedPrice
+        self.estimatedCostTRY = decodedCost
+        self.idleSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .idleSeconds) ?? 0
+        self.coldEngineRatio = try c.decodeIfPresent(Double.self, forKey: .coldEngineRatio) ?? 0
+        self.maxRailBar = try c.decodeIfPresent(Double.self, forKey: .maxRailBar)
+        self.avgBoostDeficitMbar = try c.decodeIfPresent(Double.self, forKey: .avgBoostDeficitMbar)
+    }
 }
 
 struct TripSession: Identifiable, Codable, Hashable {
@@ -36,6 +172,35 @@ struct TripSession: Identifiable, Codable, Hashable {
     let sampleIntervalSeconds: Double
     let samples: [TripSample]
     let summary: TripSummary
+    var aiCommentary: String?
+    var aiCommentaryModel: String?
+    var aiCommentaryDate: Date?
+
+    init(
+        id: UUID,
+        title: String,
+        startedAt: Date,
+        endedAt: Date,
+        isDemo: Bool,
+        sampleIntervalSeconds: Double,
+        samples: [TripSample],
+        summary: TripSummary,
+        aiCommentary: String? = nil,
+        aiCommentaryModel: String? = nil,
+        aiCommentaryDate: Date? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.isDemo = isDemo
+        self.sampleIntervalSeconds = sampleIntervalSeconds
+        self.samples = samples
+        self.summary = summary
+        self.aiCommentary = aiCommentary
+        self.aiCommentaryModel = aiCommentaryModel
+        self.aiCommentaryDate = aiCommentaryDate
+    }
 
     var formattedDuration: String {
         let total = Int(summary.durationSeconds)

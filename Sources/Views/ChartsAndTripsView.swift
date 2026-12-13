@@ -39,7 +39,7 @@ struct ChartsAndTripsView: View {
             store.selectedChartSensorIDs = preset.sensorIDs
         }
         .sheet(item: $selectedTripForDetail) { trip in
-            TripDetailSheet(trip: trip, recorder: store.tripRecorder)
+            TripSummarySheet(trip: trip, store: store)
         }
     }
 
@@ -156,10 +156,11 @@ struct ChartsAndTripsView: View {
                                     .font(.caption.weight(.bold))
                                     .foregroundColor(.white)
                                 Text(String(
-                                    format: "Süre: %@ · Max: %.0f km/h · Max Turbo: %+.2f bar",
-                                    trip.formattedDuration,
-                                    trip.summary.maxSpeedKmh,
-                                    trip.summary.maxBoostRelativeBar
+                                    format: "%.1f km · %@ · %.2f ₺ · %@",
+                                    trip.summary.distanceKm,
+                                    trip.summary.avgLPer100Km.map { String(format: "%.1f L/100", $0) } ?? String(format: "%.2f L", trip.summary.estimatedFuelLiters),
+                                    trip.summary.estimatedFuelLiters * store.fuelPricePerLiterTRY,
+                                    trip.formattedDuration
                                 ))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundColor(RSTheme.textSecondary)
@@ -175,77 +176,5 @@ struct ChartsAndTripsView: View {
                 }
             }
         }
-    }
-}
-
-private struct TripDetailSheet: View {
-    let trip: TripSession
-    @ObservedObject var recorder: TripRecorder
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationView {
-            ScrollView {
-                VStack(spacing: 12) {
-                    RSCard {
-                        SectionHeaderRow(title: "SÜRÜŞ ÖZETİ", icon: "flag.checkered")
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                            MetricTile(title: "SÜRE", valueText: trip.formattedDuration, unit: "")
-                            MetricTile(title: "MAX HIZ", valueText: String(format: "%.0f", trip.summary.maxSpeedKmh), unit: "km/h")
-                            MetricTile(title: "ORT HIZ", valueText: String(format: "%.0f", trip.summary.avgSpeedKmh), unit: "km/h")
-                            MetricTile(title: "MAX DEVİR", valueText: String(format: "%.0f", trip.summary.maxRPM), unit: "rpm")
-                            MetricTile(title: "MAX TURBO", valueText: String(format: "%+.2f", trip.summary.maxBoostRelativeBar), unit: "bar")
-                            MetricTile(title: "YAKIT", valueText: String(format: "%.2f", trip.summary.estimatedFuelLiters), unit: "L")
-                        }
-                    }
-
-                    RSCard {
-                        SectionHeaderRow(title: "DIŞA AKTAR", icon: "square.and.arrow.up")
-                        if let csvURL = recorder.exportCSVFile(for: trip) {
-                            ShareLink(item: csvURL) {
-                                Label("CSV Olarak Paylaş / Kaydet", systemImage: "tablecells")
-                                    .font(.subheadline.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(RSTheme.rsYellow)
-                                    .foregroundColor(.black)
-                                    .cornerRadius(10)
-                            }
-                        }
-                        if let jsonURL = recorder.exportJSONFile(for: trip) {
-                            ShareLink(item: jsonURL) {
-                                Label("JSON Olarak Paylaş / Kaydet", systemImage: "curlybraces")
-                                    .font(.subheadline.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(RSTheme.bgElevated)
-                                    .foregroundColor(.white)
-                                    .cornerRadius(10)
-                            }
-                        }
-
-                        Button(role: .destructive) {
-                            recorder.deleteTrip(trip)
-                            dismiss()
-                        } label: {
-                            Label("Sürüş Kaydını Sil", systemImage: "trash")
-                                .font(.caption.weight(.bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                        }
-                    }
-                }
-                .padding(14)
-            }
-            .background(RSTheme.bgPrimary.ignoresSafeArea())
-            .navigationTitle(trip.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Kapat") { dismiss() }
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
     }
 }
