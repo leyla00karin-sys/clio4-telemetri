@@ -529,18 +529,18 @@ final class ClioTelemetryTests: XCTestCase {
         )
 
         let thermal = MiBandBridge.format(snapshot: normalSnap, page: .thermal)
-        XCTAssertEqual(thermal.title, "H:89° D:345° T:411°")
-        XCTAssertEqual(thermal.artist, "Hararet · DPF · Turbo")
+        XCTAssertEqual(thermal.title, "H:89 D:345 T:411")
+        XCTAssertEqual(thermal.artist, "Hararet - DPF - Turbo")
         XCTAssertEqual(thermal.album, "Clio4 Telemetri")
         XCTAssertTrue(thermal.notificationBody.contains("Hararet: 89°C"))
         XCTAssertTrue(thermal.notificationBody.contains("DPF: 345°C"))
         XCTAssertTrue(thermal.notificationBody.contains("Turbo: 411°C"))
 
         let dpfPage = MiBandBridge.format(snapshot: normalSnap, page: .dpfDetail)
-        XCTAssertEqual(dpfPage.title, "D:345° K:14.4g F:28mb")
+        XCTAssertEqual(dpfPage.title, "D:345 K:14.4g F:28")
 
         let enginePage = MiBandBridge.format(snapshot: normalSnap, page: .engineBattery)
-        XCTAssertEqual(enginePage.title, "H:89° 2150R 14.2V")
+        XCTAssertEqual(enginePage.title, "H:89 2150R 14.2V")
 
         let regenSnap = MiBandSnapshot(
             coolantC: 91.0,
@@ -554,8 +554,8 @@ final class ClioTelemetryTests: XCTestCase {
             isConnected: true
         )
         let regenThermal = MiBandBridge.format(snapshot: regenSnap, page: .thermal)
-        XCTAssertEqual(regenThermal.title, "[R] H:91° D:618° T:720°")
-        XCTAssertEqual(regenThermal.artist, "REJEN AKTIF · Stop Etmeyin")
+        XCTAssertEqual(regenThermal.title, "[R] H:91 D:618 T:720")
+        XCTAssertEqual(regenThermal.artist, "REJEN AKTIF - Stop Etmeyin")
         XCTAssertTrue(regenThermal.notificationBody.contains("DPF REJEN AKTİF!"))
     }
 

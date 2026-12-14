@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import MediaPlayer
+import UIKit
 import UserNotifications
 
 enum MiBandDisplayPage: Int, CaseIterable, Identifiable {
@@ -224,6 +225,7 @@ final class MiBandBridge: ObservableObject {
     private var lastNowPlayingPushDate: Date = .distantPast
     private var lastPeriodicAlertDate: Date = .distantPast
     private var isCurrentlyOBDConnected: Bool = false
+    private var trackPersistentID: UInt64 = 1000
 
     // MARK: - Saf Formatlama & Sessiz WAV Üretimi
 
@@ -238,7 +240,7 @@ final class MiBandBridge: ObservableObject {
         }
 
         func fmtTemp(_ v: Double?) -> String {
-            v.map { "\(Int($0.rounded()))°" } ?? "--"
+            v.map { "\(Int($0.rounded()))" } ?? "--"
         }
 
         let regenPrefix = snapshot.isRegenActive ? "[R] " : ""
@@ -248,17 +250,17 @@ final class MiBandBridge: ObservableObject {
         switch page {
         case .thermal:
             title = "\(regenPrefix)H:\(fmtTemp(snapshot.coolantC)) D:\(fmtTemp(snapshot.dpfTempC)) T:\(fmtTemp(snapshot.turbineTempC))"
-            artist = snapshot.isRegenActive ? "REJEN AKTIF · Stop Etmeyin" : "Hararet · DPF · Turbo"
+            artist = snapshot.isRegenActive ? "REJEN AKTIF - Stop Etmeyin" : "Hararet - DPF - Turbo"
         case .dpfDetail:
             let soot = snapshot.dpfSootG.map { String(format: "%.1fg", $0) } ?? "--"
-            let diff = snapshot.dpfDiffMbar.map { "\(Int($0.rounded()))mb" } ?? "--"
+            let diff = snapshot.dpfDiffMbar.map { "\(Int($0.rounded()))" } ?? "--"
             title = "\(regenPrefix)D:\(fmtTemp(snapshot.dpfTempC)) K:\(soot) F:\(diff)"
-            artist = snapshot.isRegenActive ? "DPF REJENERASYON AKTIF" : "DPF Sicaklik · Kurum · Fark"
+            artist = snapshot.isRegenActive ? "DPF REJENERASYON AKTIF" : "DPF Sicaklik - Kurum"
         case .engineBattery:
             let rpmText = snapshot.rpm.map { "\(Int($0.rounded()))R" } ?? "--"
             let voltText = snapshot.batteryV.map { String(format: "%.1fV", $0) } ?? "--"
             title = "\(regenPrefix)H:\(fmtTemp(snapshot.coolantC)) \(rpmText) \(voltText)"
-            artist = "Hararet · Devir · Aku"
+            artist = "Hararet - Devir - Aku"
         }
 
         let coolantSummary = snapshot.coolantC.map { "\(Int($0.rounded()))°C" } ?? "--"
@@ -408,6 +410,9 @@ final class MiBandBridge: ObservableObject {
         guard !isAudioKeepAliveRunning else { return }
 
         do {
+            UIApplication.shared.beginReceivingRemoteControlEvents()
+            registerRemoteCommands()
+
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
@@ -419,13 +424,13 @@ final class MiBandBridge: ObservableObject {
             player.numberOfLoops = -1
             player.volume = 1.0
             player.prepareToPlay()
-            player.play()
+            let started = player.play()
 
             silentPlayer = player
-            registerRemoteCommands()
             registerInterruptionObserver()
-            isAudioKeepAliveRunning = true
-            lastErrorText = nil
+            MPNowPlayingInfoCenter.default().playbackState = .playing
+            isAudioKeepAliveRunning = started
+            lastErrorText = started ? nil : "Sessiz ses oynatıcı başlatılamadı"
         } catch {
             lastErrorText = "Ses oturumu başlatılamadı: \(error.localizedDescription)"
             isAudioKeepAliveRunning = false
@@ -437,6 +442,8 @@ final class MiBandBridge: ObservableObject {
         silentPlayer = nil
         removeRemoteCommands()
         removeInterruptionObserver()
+        UIApplication.shared.endReceivingRemoteControlEvents()
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         lastPushedPayload = nil
         lastNowPlayingPushDate = .distantPast
@@ -447,15 +454,20 @@ final class MiBandBridge: ObservableObject {
     }
 
     private func pushNowPlaying(_ payload: MiBandFormattedPayload) {
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        trackPersistentID &+= 1
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = [
             MPMediaItemPropertyTitle: payload.title,
             MPMediaItemPropertyArtist: payload.artist,
             MPMediaItemPropertyAlbumTitle: payload.album,
+            MPMediaItemPropertyPersistentID: NSNumber(value: trackPersistentID),
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPMediaItemPropertyPlaybackDuration: 120.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(trackPersistentID % 100),
             MPNowPlayingInfoPropertyPlaybackRate: 1.0,
-            MPMediaItemPropertyPlaybackDuration: 3600.0,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
-            MPNowPlayingInfoPropertyIsLiveStream: true
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
+        center.playbackState = .playing
     }
 
     private func registerRemoteCommands() {
@@ -510,7 +522,7 @@ final class MiBandBridge: ObservableObject {
             let userInfo = notification.userInfo
             let rawType = userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             let rawOptions = userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
-            Task { @MainActor [weak self] in
+            Task { @MainActor in
                 self?.handleAudioInterruption(rawType: rawType, rawOptions: rawOptions)
             }
         }
