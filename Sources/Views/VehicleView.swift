@@ -5,14 +5,35 @@ struct VehicleView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Araç Bölümü", selection: $store.vehicleSection) {
-                ForEach(VehicleSection.allCases) { sec in
-                    Text(sec.rawValue).tag(sec)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(VehicleSection.allCases) { sec in
+                        let selected = store.vehicleSection == sec
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                store.vehicleSection = sec
+                            }
+                        } label: {
+                            Text(sec.rawValue)
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(selected ? .black : RSTheme.textSecondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule()
+                                        .fill(selected ? RSTheme.rsYellow : RSTheme.bgCard)
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(selected ? Color.clear : RSTheme.borderSubtle, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
             .background(RSTheme.bgPrimary)
 
             ScrollView {
@@ -26,6 +47,8 @@ struct VehicleView: View {
                         expertiseSection
                     case .dtc:
                         dtcSection
+                    case .identity:
+                        ECUIdentityView(store: store)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -261,6 +284,35 @@ struct VehicleView: View {
                         unit: exp.dtcClearedKm.map { String(format: "%.0f km", $0) } ?? ""
                     )
                 }
+            }
+
+            RSCard {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        store.vehicleSection = .identity
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "cpu.fill")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(RSTheme.rsYellow)
+                            .frame(width: 32, height: 32)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(RSTheme.rsYellow.opacity(0.14)))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("ECU Kimlik & Yazılım Bilgileri")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(.white)
+                            Text("11 beyin UDS 22F1xx, VIN tutarlılığı ve EDC17C84 Enjektör IMA")
+                                .font(.caption2)
+                                .foregroundColor(RSTheme.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(RSTheme.textMuted)
+                    }
+                }
+                .buttonStyle(.plain)
             }
         }
     }

@@ -39,6 +39,34 @@ struct DTCEntry: Identifiable, Hashable, Codable {
     let descriptionTR: String
     let severity: DTCSeverity
 
+    init(
+        id: String,
+        code: String,
+        subtypeByte: UInt8,
+        ecu: ECUModule,
+        statusFlags: DTCStatusFlags,
+        descriptionTR: String,
+        severity: DTCSeverity
+    ) {
+        self.id = id
+        self.code = code
+        self.subtypeByte = subtypeByte
+        self.ecu = ecu
+        self.statusFlags = statusFlags
+        self.severity = severity
+        if subtypeByte > 0,
+           let subDesc = DTCDictionary.pyrenSubtypeDescriptionTR(code: code, subtypeByte: subtypeByte, ecu: ecu),
+           !descriptionTR.contains(subDesc) {
+            self.descriptionTR = "\(descriptionTR) — \(subDesc)"
+        } else {
+            self.descriptionTR = descriptionTR
+        }
+    }
+
+    var subtypeDescriptionTR: String? {
+        DTCDictionary.pyrenSubtypeDescriptionTR(code: code, subtypeByte: subtypeByte, ecu: ecu)
+    }
+
     var formattedCode: String {
         if subtypeByte > 0 {
             return String(format: "%@-%02X", code, subtypeByte)
@@ -107,23 +135,63 @@ enum DTCDictionary {
     ]
 
     static func describe(code: String, ecu: ECUModule) -> (String, DTCSeverity) {
-        if let hit = knownCodesTR[code] {
-            return hit
+        describe(code: code, subtypeByte: 0, ecu: ecu)
+    }
+
+    static func describe(code: String, subtypeByte: UInt8, ecu: ECUModule) -> (String, DTCSeverity) {
+        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let baseDescription: String
+        let severity: DTCSeverity
+
+        if let pyrenDesc = pyrenDescriptionTR(code: normalized, ecu: ecu) {
+            baseDescription = pyrenDesc
+            severity = knownCodesTR[normalized]?.1 ?? inferredSeverity(code: normalized, ecu: ecu)
+        } else if let hit = knownCodesTR[normalized] {
+            baseDescription = hit.0
+            severity = hit.1
+        } else {
+            let prefix = normalized.prefix(2)
+            switch prefix {
+            case "P0", "P2":
+                baseDescription = "Güç Aktarma / Motor Kodu (\(ecu.shortName)) — Detaylı kontrol önerilir"
+                severity = .warning
+            case "P1", "P3":
+                baseDescription = "Renault Üretici Motor Kodu (\(ecu.shortName))"
+                severity = .warning
+            case "C0", "C1":
+                baseDescription = "Şasi / ABS / Direksiyon Kodu (\(ecu.shortName))"
+                severity = .warning
+            case "B0", "B1":
+                baseDescription = "Gövde / Konfor / Güvenlik Kodu (\(ecu.shortName))"
+                severity = .info
+            case "U0", "U1":
+                baseDescription = "CAN-Bus Ağ İletişim Kaydı (\(ecu.shortName))"
+                severity = .info
+            default:
+                baseDescription = "Tanımsız UDS Kodu (\(ecu.shortName))"
+                severity = .info
+            }
         }
-        let prefix = code.prefix(2)
-        switch prefix {
-        case "P0", "P2":
-            return ("Güç Aktarma / Motor Kodu (\(ecu.shortName)) — Detaylı kontrol önerilir", .warning)
-        case "P1", "P3":
-            return ("Renault Üretici Motor Kodu (\(ecu.shortName))", .warning)
-        case "C0", "C1":
-            return ("Şasi / ABS / Direksiyon Kodu (\(ecu.shortName))", .warning)
-        case "B0", "B1":
-            return ("Gövde / Konfor / Güvenlik Kodu (\(ecu.shortName))", .info)
-        case "U0", "U1":
-            return ("CAN-Bus Ağ İletişim Kaydı (\(ecu.shortName))", .info)
+
+        if subtypeByte > 0,
+           let subDesc = pyrenSubtypeDescriptionTR(code: normalized, subtypeByte: subtypeByte, ecu: ecu),
+           !baseDescription.contains(subDesc) {
+            return ("\(baseDescription) — \(subDesc)", severity)
+        }
+        return (baseDescription, severity)
+    }
+
+    private static func inferredSeverity(code: String, ecu: ECUModule) -> DTCSeverity {
+        if code.hasPrefix("U") {
+            return .info
+        }
+        switch ecu {
+        case .airbag, .abs, .eps:
+            return .critical
+        case .ecm:
+            return .warning
         default:
-            return ("Tanımsız UDS Kodu (\(ecu.shortName))", .info)
+            return code.hasPrefix("B") ? .info : .warning
         }
     }
 

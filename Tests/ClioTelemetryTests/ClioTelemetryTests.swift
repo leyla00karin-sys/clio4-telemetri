@@ -29,7 +29,8 @@ private final class MockBackoffTransport: OBDTransport {
 
 final class ClioTelemetryTests: XCTestCase {
     func testAllCatalogSensorsExistAndFormulasCompile() throws {
-        XCTAssertEqual(SensorCatalog.allSensors.count, 137)
+        XCTAssertEqual(SensorCatalog.allSensors.count, 181)
+        XCTAssertEqual(SensorCatalog.pyrenCLIPSensors.count, 44)
 
         let uniqueIDs = Set(SensorCatalog.allSensors.map(\.id))
         XCTAssertEqual(uniqueIDs.count, SensorCatalog.allSensors.count)
@@ -37,7 +38,15 @@ final class ClioTelemetryTests: XCTestCase {
         // TPMS tamamen kaldırılmış olmalı
         XCTAssertTrue(SensorCatalog.allSensors.filter { $0.id.lowercased().contains("tpms") }.isEmpty)
 
-        // Sınır byte değerleriyle 52 byte'lık payload üzerinde tüm 133 formül hatasız ve sonlu değer üretmeli
+        // Tüm sensör komutları salt-okunur olmalı
+        for sensor in SensorCatalog.allSensors {
+            XCTAssertTrue(
+                ELM327Session.isAllowedCommand(sensor.modeAndPID),
+                "Salt-okunur olmayan PID: \(sensor.id) (\(sensor.modeAndPID))"
+            )
+        }
+
+        // Sınır byte değerleriyle 52 byte'lık payload üzerinde tüm 181 formül hatasız ve sonlu değer üretmeli
         for fill: UInt8 in [0x00, 0x3C, 0x7F, 0x80, 0xFF] {
             let dummyBytes = [UInt8](repeating: fill, count: 52)
             for sensor in SensorCatalog.allSensors {
@@ -612,5 +621,167 @@ final class ClioTelemetryTests: XCTestCase {
 
         let hotAgain = evaluator.evaluate(snapshot: hot, now: t0.addingTimeInterval(270))
         XCTAssertEqual(hotAgain.count, 3)
+    }
+
+    // MARK: - PyREN CLIP Sensörler, DTC Sözlüğü, ECU Kimlik & Audit Regresyon Testleri
+
+    func testPyRENCLIPNewSensorsAndFormulas() throws {
+        let dpfDist = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_dpf_dist_since_regen"))
+        XCTAssertEqual(dpfDist.modeAndPID, "2224A9")
+        XCTAssertEqual(dpfDist.sourceTag, .pyrenCLIP)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(dpfDist.equation, bytes: [0x00, 0x01, 0xC2]), 450.0, accuracy: 0.01)
+
+        let torque = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_engine_torque"))
+        XCTAssertEqual(torque.modeAndPID, "222004")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(torque.equation, bytes: [0x32, 0x00]), 0.0, accuracy: 0.01)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(torque.equation, bytes: [0x4B, 0x00]), 200.0, accuracy: 0.1)
+
+        let vnt = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_vnt_duty"))
+        XCTAssertEqual(vnt.modeAndPID, "222403")
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(vnt.equation, bytes: [0x1D, 0x4C]), 75.0, accuracy: 0.01)
+
+        let water = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_water_in_diesel"))
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(water.equation, bytes: [0x01]), 1.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(water.equation, bytes: [0xFE]), 0.0, accuracy: 0.001)
+
+        let oilRemKm = try XCTUnwrap(SensorCatalog.sensor(id: "cluster_oil_rem_km"))
+        XCTAssertEqual(oilRemKm.ecu, .cluster)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(oilRemKm.equation, bytes: [0x27, 0x10]), 10000.0, accuracy: 0.1)
+
+        let bcmMinSoc = try XCTUnwrap(SensorCatalog.sensor(id: "bcm_batt_min_soc"))
+        XCTAssertEqual(bcmMinSoc.ecu, .bcm)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(bcmMinSoc.equation, bytes: [0x1E, 0x78]), 78.0, accuracy: 0.01)
+
+        let espOff = try XCTUnwrap(SensorCatalog.sensor(id: "abs_esp_off_state"))
+        XCTAssertEqual(espOff.ecu, .abs)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(espOff.equation, bytes: [0x00, 0x80]), 1.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(espOff.equation, bytes: [0xFF, 0x7F]), 0.0, accuracy: 0.001)
+
+        let epsCurrent = try XCTUnwrap(SensorCatalog.sensor(id: "eps_motor_current"))
+        XCTAssertEqual(epsCurrent.ecu, .eps)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(epsCurrent.equation, bytes: [0xEC]), -20.0, accuracy: 0.01)
+
+        let emmAutoLights = try XCTUnwrap(SensorCatalog.sensor(id: "emm_auto_lights_state"))
+        XCTAssertEqual(emmAutoLights.ecu, .emm)
+        XCTAssertTrue(emmAutoLights.requiresFlowControl)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(emmAutoLights.equation, bytes: [0x80]), 1.0, accuracy: 0.001)
+    }
+
+    func testPyRENDTCDictionaryAndSubtypeDescriptions() throws {
+        // Resmi PyREN CLIP Türkçe açıklaması (ECM EDC17C84)
+        let (p0001Desc, _) = DTCDictionary.describe(code: "P0001", subtypeByte: 0x00, ecu: .ecm)
+        XCTAssertTrue(p0001Desc.contains("DF644"))
+
+        // Alt tip (UDS FTB / 1.DEF) zenginleştirmesi
+        let (p0299Sub, p0299Sev) = DTCDictionary.describe(code: "P0299", subtypeByte: 0x13, ecu: .ecm)
+        XCTAssertEqual(p0299Sev, .warning)
+        XCTAssertTrue(p0299Sub.contains("—"))
+        XCTAssertNotNil(DTCDictionary.pyrenSubtypeDescriptionTR(code: "P0299", subtypeByte: 0x13, ecu: .ecm))
+
+        // ISOTPParser.parseUDSDTCs subtypeByte'ı açıklamaya aktarmalı
+        let parsed = try ISOTPParser.parseUDSDTCs(from: "5902FF02991309", ecu: .ecm)
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].formattedCode, "P0299-13")
+        XCTAssertNotNil(parsed[0].subtypeDescriptionTR)
+        XCTAssertTrue(parsed[0].descriptionTR.contains("—"))
+    }
+
+    func testECUIdentityDecoderAndDemoScan() async throws {
+        // Tüm kimlik ve IMA DID'leri salt-okunur 22xxxx olmalı
+        for did in IdentityDID.allCases {
+            XCTAssertTrue(did.rawValue.hasPrefix("22"))
+            XCTAssertTrue(ELM327Session.isAllowedCommand(did.rawValue))
+        }
+        for ima in InjectorIMADID.allCases {
+            XCTAssertTrue(ima.command.hasPrefix("22"))
+            XCTAssertTrue(ELM327Session.isAllowedCommand(ima.command))
+        }
+
+        // VIN çözümleme (0x00 ve 0xFF dolguları temizlenmeli)
+        let vinBytes: [UInt8] = [0x00, 0x20] + Array("VF15RFL0H61234567".utf8) + [0x00, 0xFF]
+        XCTAssertEqual(ECUIdentityDecoder.decodePayload(vinBytes, for: .vin), "VF15RFL0H61234567")
+
+        // ASCII parça no ve ikili (binary) hex fallback
+        let partBytes: [UInt8] = Array("237107891R".utf8) + [0x00, 0x00]
+        XCTAssertEqual(ECUIdentityDecoder.decodePayload(partBytes, for: .partNumber), "237107891R")
+        XCTAssertEqual(ECUIdentityDecoder.decodePayload([0x01, 0x0A, 0x03, 0x1F], for: .softwareVersion), "01 0A 03 1F")
+        XCTAssertNil(ECUIdentityDecoder.decodePayload([0x00, 0xFF, 0x20, 0x00], for: .partNumber))
+
+        // Enjektör IMA kod çözümü
+        let imaBytes: [UInt8] = Array("8A1B2C3".utf8) + [0x00]
+        XCTAssertEqual(ECUIdentityDecoder.decodeIMACode(imaBytes), "8A1B2C3")
+        XCTAssertNil(ECUIdentityDecoder.decodeIMACode([0x00, 0x00, 0xFF]))
+
+        // Demo simülatör üzerinden tüm 11 ECU kimlik taraması
+        let sim = SimulatedELM327Transport()
+        let session = ELM327Session(transport: sim)
+        try await session.initializeAdapter()
+        let records = await session.scanAllECUIdentities()
+        XCTAssertEqual(records.count, ECUModule.allCases.count)
+
+        let ecmRecord = try XCTUnwrap(records.first(where: { $0.ecu == .ecm }))
+        XCTAssertEqual(ecmRecord.status, .responded)
+        XCTAssertEqual(ecmRecord.vin?.count, 17)
+        XCTAssertNotNil(ecmRecord.partNumber)
+        XCTAssertEqual(ecmRecord.injectorIMACodes.count, 4)
+    }
+
+    func testAuditRegressionsISOTPAndFormulaAndConcurrency() async throws {
+        // 1. ISO-TP >16 çerçeve (4-bit seq F->0 wraparound) sırası bozulmadan birleşmeli
+        var lines = ["07A"] // 122 byte (18 frames: 0..F, 0, 1)
+        var expectedBytes: [UInt8] = [0x62, 0xF1, 0x90]
+        for i in 0..<119 {
+            expectedBytes.append(UInt8(i & 0xFF))
+        }
+        let hex = expectedBytes.map { String(format: "%02X", $0) }.joined()
+        let chars = Array(hex)
+        var seq = 0
+        var offset = 0
+        while offset < chars.count {
+            let end = min(offset + 14, chars.count)
+            lines.append(String(format: "%X:%@", seq, String(chars[offset..<end])))
+            seq = (seq + 1) & 0xF
+            offset = end
+        }
+        let wrappedPayload = try ISOTPParser.extractPayload(forPID: "22F190", from: lines.joined(separator: "\n"))
+        XCTAssertEqual(wrappedPayload.count, 119)
+        XCTAssertEqual(wrappedPayload.first, 0x00)
+        XCTAssertEqual(wrappedPayload.last, 118)
+
+        // 2. UDS NRC 0x78 (ResponsePending) ardından gelen pozitif yanıtı bozmamalı
+        let pendingThenOK = try ISOTPParser.extractPayload(forPID: "22242C", from: "7F2278\n62242C07D0")
+        XCTAssertEqual(pendingThenOK, [0x07, 0xD0])
+
+        // Yalnızca 7F 22 78 gelirse yine .negativeResponse fırlatmalı
+        XCTAssertThrowsError(try ISOTPParser.extractPayload(forPID: "22242C", from: "7F2278")) { err in
+            XCTAssertEqual(err as? ISOTPError, .negativeResponse(serviceID: 0x22, nrc: 0x78))
+        }
+
+        // 3. FormulaEvaluator sınır durumları: sıfıra bölme, out-of-bounds, öncelik, SIGNED, ABS, INT
+        XCTAssertThrowsError(try FormulaEvaluator.shared.evaluate("A/B", bytes: [10, 0])) { err in
+            XCTAssertEqual(err as? FormulaError, .divisionByZero)
+        }
+        XCTAssertThrowsError(try FormulaEvaluator.shared.evaluate("C", bytes: [1, 2])) { err in
+            XCTAssertEqual(err as? FormulaError, .outOfBoundsByte(index: 2, count: 2))
+        }
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate("A+B*2", bytes: [3, 4]), 11.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate("(A+B)*2", bytes: [3, 4]), 14.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate("SIGNED(A)", bytes: [0x80]), -128.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate("SIGNED(A)", bytes: [0xFF]), -1.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate("SIGNED(A)", bytes: [0x7F]), 127.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate("ABS(-5)", bytes: []), 5.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate("INT(7/2)", bytes: []), 3.0, accuracy: 0.001)
+
+        // 4. ELM327Session eşzamanlı pollGroup + scanECUIdentity seri çalışmalı
+        let sim = SimulatedELM327Transport()
+        let session = ELM327Session(transport: sim)
+        try await session.initializeAdapter()
+        let rpmGroup = try XCTUnwrap(SensorCatalog.pollGroups(for: ["ecm_rpm"]).first)
+
+        async let pollResult = session.pollGroup(rpmGroup)
+        async let identityResult = session.scanECUIdentity(for: .ecm)
+        let (readings, record) = await (pollResult, identityResult)
+        XCTAssertEqual(readings.count, 1)
+        XCTAssertEqual(record.status, .responded)
     }
 }

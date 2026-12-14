@@ -11,6 +11,8 @@ struct TripSummarySheet: View {
     @State private var copiedPrompt: Bool = false
     @State private var showAPIKeyInput: Bool = false
     @State private var apiKeyDraft: String = ""
+    @State private var cachedCSVURL: URL?
+    @State private var cachedJSONURL: URL?
 
     init(trip: TripSession, store: TelemetryStore) {
         self.initialTrip = trip
@@ -34,6 +36,10 @@ struct TripSummarySheet: View {
         return effectiveCostTRY / trip.summary.distanceKm
     }
 
+    private var exportCacheKey: String {
+        "\(trip.id.uuidString)|\(trip.aiCommentary ?? "")"
+    }
+
     var body: some View {
         NavigationView {
             ScrollView {
@@ -55,6 +61,11 @@ struct TripSummarySheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .task(id: exportCacheKey) {
+            let currentTrip = trip
+            cachedCSVURL = store.tripRecorder.exportCSVFile(for: currentTrip)
+            cachedJSONURL = store.tripRecorder.exportJSONFile(for: currentTrip)
+        }
     }
 
     private var headerScoreCard: some View {
@@ -381,7 +392,7 @@ struct TripSummarySheet: View {
     private var exportAndDeleteCard: some View {
         RSCard {
             SectionHeaderRow(title: "DIŞA AKTAR", icon: "square.and.arrow.up")
-            if let csvURL = store.tripRecorder.exportCSVFile(for: trip) {
+            if let csvURL = cachedCSVURL {
                 ShareLink(item: csvURL) {
                     Label("CSV Olarak Paylaş / Kaydet", systemImage: "tablecells")
                         .font(.subheadline.weight(.bold))
@@ -392,7 +403,7 @@ struct TripSummarySheet: View {
                         .cornerRadius(10)
                 }
             }
-            if let jsonURL = store.tripRecorder.exportJSONFile(for: trip) {
+            if let jsonURL = cachedJSONURL {
                 ShareLink(item: jsonURL) {
                     Label("JSON Olarak Paylaş / Kaydet", systemImage: "curlybraces")
                         .font(.subheadline.weight(.bold))

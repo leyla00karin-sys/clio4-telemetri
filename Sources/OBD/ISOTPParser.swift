@@ -55,22 +55,44 @@ enum ISOTPParser {
             throw ISOTPError.noData
         }
 
+        // UDS NRC 0x78 (ResponsePending) çerçevelerini atla; ardından gelen pozitif yanıtı çöz.
+        // Eğer yalnızca 7F xx 78 geldiyse (pozitif yanıt yoksa) negativeResponse fırlat.
+        var lastPendingResponse: (serviceID: UInt8, nrc: UInt8)?
+        var effectiveLines: [String] = []
+        for line in lines {
+            if !line.contains(":"),
+               let parsed = try? parseSingleLineBytes(line),
+               isResponsePendingFrame(parsed) {
+                lastPendingResponse = (parsed[1], parsed[2])
+                continue
+            }
+            effectiveLines.append(line)
+        }
+
+        guard !effectiveLines.isEmpty else {
+            if let pending = lastPendingResponse {
+                throw ISOTPError.negativeResponse(serviceID: pending.serviceID, nrc: pending.nrc)
+            }
+            throw ISOTPError.noData
+        }
+
         // Çoklu çerçeve kontrolü (ELM327 ISO-TP: "02E\n0:6134...\n1:...\n2:...")
-        let hasIndexedLines = lines.contains { line in
+        let hasIndexedLines = effectiveLines.contains { line in
             line.count >= 2 && line[line.index(after: line.startIndex)] == ":"
         }
 
         if hasIndexedLines {
             var declaredByteCount: Int?
-            var frameChunks: [(Int, String)] = []
+            var frameChunks: [String] = []
 
-            for line in lines {
+            for line in effectiveLines {
                 let compact = line.replacingOccurrences(of: " ", with: "")
                 if let colonIdx = compact.firstIndex(of: ":") {
                     let prefix = String(compact[..<colonIdx])
                     let hexPart = String(compact[compact.index(after: colonIdx)...])
-                    if let seq = Int(prefix, radix: 16) {
-                        frameChunks.append((seq, hexPart))
+                    if Int(prefix, radix: 16) != nil {
+                        // 4-bit ISO-TP sıra numarası 16. çerçevede F->0 sarar; varış sırasını koru
+                        frameChunks.append(hexPart)
                     }
                 } else if compact.count <= 4, let len = Int(compact, radix: 16) {
                     declaredByteCount = len
@@ -81,10 +103,7 @@ enum ISOTPParser {
                 throw ISOTPError.malformedFrame(cleaned)
             }
 
-            let joinedHex = frameChunks
-                .sorted { $0.0 < $1.0 }
-                .map(\.1)
-                .joined()
+            let joinedHex = frameChunks.joined()
 
             var bytes = try hexToBytes(joinedHex)
             if let len = declaredByteCount, len > 0, bytes.count > len {
@@ -93,25 +112,32 @@ enum ISOTPParser {
             return try validateNotNegative(bytes)
         }
 
-        // Tek çerçeve veya başlıklı satırlar: birden fazla satır varsa ilk geçerli veri satırını birleştir
+        // Tek çerçeve veya başlıklı satırlar: birden fazla satır varsa geçerli veri satırlarını birleştir
         var combinedBytes: [UInt8] = []
-        for line in lines {
-            let compact = line.replacingOccurrences(of: " ", with: "")
-            // Eğer 3 haneli CAN header + 2 haneli PCI byte ile başlıyorsa (örn. 7E80562242C...) temizle
-            if compact.count >= 5,
-               (compact.hasPrefix("7") || compact.hasPrefix("6")),
-               compact.count % 2 == 1 {
-                let withoutHeader = String(compact.dropFirst(3))
-                let raw = try hexToBytes(withoutHeader)
-                if let first = raw.first, (first & 0xF0) == 0x00, Int(first) < raw.count {
-                    combinedBytes.append(contentsOf: raw.dropFirst().prefix(Int(first)))
-                    continue
-                }
-            }
-            combinedBytes.append(contentsOf: try hexToBytes(compact))
+        for line in effectiveLines {
+            combinedBytes.append(contentsOf: try parseSingleLineBytes(line))
         }
 
         return try validateNotNegative(combinedBytes)
+    }
+
+    private static func parseSingleLineBytes(_ line: String) throws -> [UInt8] {
+        let compact = line.replacingOccurrences(of: " ", with: "")
+        // Eğer 3 haneli CAN header + 2 haneli PCI byte ile başlıyorsa (örn. 7E80562242C...) temizle
+        if compact.count >= 5,
+           (compact.hasPrefix("7") || compact.hasPrefix("6")),
+           compact.count % 2 == 1 {
+            let withoutHeader = String(compact.dropFirst(3))
+            let raw = try hexToBytes(withoutHeader)
+            if let first = raw.first, (first & 0xF0) == 0x00, Int(first) < raw.count {
+                return Array(raw.dropFirst().prefix(Int(first)))
+            }
+        }
+        return try hexToBytes(compact)
+    }
+
+    private static func isResponsePendingFrame(_ bytes: [UInt8]) -> Bool {
+        bytes.count >= 3 && bytes[0] == 0x7F && bytes[2] == 0x78
     }
 
     /// Beklenen PID'e göre (22XXXX -> 62XXXX, 21XX -> 61XX, 01XX -> 41XX) başlığı doğrular ve A.. payload byte'larını döndürür
@@ -152,7 +178,7 @@ enum ISOTPParser {
             let sub = payload[i + 2]
             let statusRaw = payload[i + 3]
             let code = DTCDictionary.decodeUDSCode(high: hi, mid: mid)
-            let (desc, sev) = DTCDictionary.describe(code: code, ecu: ecu)
+            let (desc, sev) = DTCDictionary.describe(code: code, subtypeByte: sub, ecu: ecu)
             let flags = DTCStatusFlags(rawValue: statusRaw)
             entries.append(
                 DTCEntry(

@@ -4,7 +4,7 @@ import Foundation
 actor ELM327Session {
     private let transport: OBDTransport
     private var activeECU: ECUModule?
-    private var activeFlowControlKey: String?
+    var activeFlowControlKey: String?
     private var logs: [OBDLogEntry] = []
     private let maxLogEntries = 200
 
@@ -20,9 +20,14 @@ actor ELM327Session {
 
     // Car Scanner Pro tarzı tek-çerçeve hız optimizasyonu ("22XXXX 1"): ELM327 1. CAN karesinde hemen döner
     private var useSingleFrameCountHint: Bool = true
+    private var discoveredMultiFramePIDs: Set<String> = []
     private static let multiFramePIDs: Set<String> = [
         "22255A", "2134", "222037", "2174", "22A002", "222901"
     ]
+
+    // Async FIFO serileştirme kapısı: eşzamanlı aktör çağrılarının ATSH/ATCRA veya BLE komutlarını bölmesini engeller
+    private var isGateLocked: Bool = false
+    private var gateWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(transport: OBDTransport) {
         self.transport = transport
@@ -79,9 +84,13 @@ actor ELM327Session {
     }
 
     func initializeAdapter() async throws {
+        await acquireGate()
+        defer { releaseGate() }
+
         activeECU = nil
         activeFlowControlKey = nil
         useSingleFrameCountHint = true
+        discoveredMultiFramePIDs.removeAll()
         resetBackoff()
 
         let initCommands: [(String, TimeInterval)] = [
@@ -97,11 +106,14 @@ actor ELM327Session {
         ]
 
         for (cmd, timeout) in initCommands {
-            _ = try await sendGuarded(cmd, timeout: timeout)
+            _ = try await sendGuardedLocked(cmd, timeout: timeout)
         }
     }
 
     func pollGroup(_ group: SensorPollGroup, bypassCooldown: Bool = false) async -> [SensorReading] {
+        await acquireGate()
+        defer { releaseGate() }
+
         let now = Date()
         if !bypassCooldown {
             if let ecuUntil = ecuCooldownUntil[group.ecu] {
@@ -119,60 +131,87 @@ actor ELM327Session {
         }
 
         do {
-            try await configureTarget(ecu: group.ecu, requiresFlowControl: group.requiresFlowControl)
-            let timeout: TimeInterval = group.requiresFlowControl ? 2.0 : 1.0
-            let canUseHint = useSingleFrameCountHint
-                && !group.requiresFlowControl
-                && !Self.multiFramePIDs.contains(group.modeAndPID)
+            let knownMultiFrame = group.requiresFlowControl
+                || Self.multiFramePIDs.contains(group.modeAndPID)
+                || discoveredMultiFramePIDs.contains(group.modeAndPID)
+            try await configureTargetLocked(ecu: group.ecu, requiresFlowControl: knownMultiFrame)
+            let timeout: TimeInterval = knownMultiFrame ? 2.0 : 1.0
+            let canUseHint = useSingleFrameCountHint && !knownMultiFrame
             let commandToSend = canUseHint ? "\(group.modeAndPID) 1" : group.modeAndPID
 
             let raw: String
             do {
-                raw = try await sendGuarded(commandToSend, timeout: timeout)
+                raw = try await sendGuardedLocked(commandToSend, timeout: timeout)
             } catch {
                 recordFailure(for: group)
                 return []
             }
 
-            let payload: [UInt8]
+            var payload: [UInt8]
             do {
                 payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: raw)
             } catch ISOTPError.busBusyOrError(let msg) where canUseHint && msg == "?" {
                 useSingleFrameCountHint = false
-                let fallbackRaw = try await sendGuarded(group.modeAndPID, timeout: timeout)
+                let fallbackRaw = try await sendGuardedLocked(group.modeAndPID, timeout: timeout)
                 payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: fallbackRaw)
             } catch ISOTPError.malformedFrame where canUseHint {
                 useSingleFrameCountHint = false
-                let fallbackRaw = try await sendGuarded(group.modeAndPID, timeout: timeout)
+                let fallbackRaw = try await sendGuardedLocked(group.modeAndPID, timeout: timeout)
                 payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: fallbackRaw)
             }
-            let timestamp = Date()
-            var readings: [SensorReading] = []
-            readings.reserveCapacity(group.sensors.count)
 
-            for sensor in group.sensors {
-                if let value = try? FormulaEvaluator.shared.evaluate(sensor.equation, bytes: payload) {
-                    readings.append(
-                        SensorReading(
-                            sensorID: sensor.id,
-                            value: value,
-                            rawBytes: payload,
-                            timestamp: timestamp
-                        )
-                    )
-                }
+            var evalResult = evaluateGroup(group, payload: payload, timestamp: Date())
+
+            // Eğer " 1" kısaltması çoklu çerçeveli bir PID'i kestiği için outOfBoundsByte oluştuysa
+            // Flow Control ile tam yanıtı yeniden iste ve bu PID'i çoklu çerçeve olarak işaretle
+            if evalResult.hadOutOfBounds && canUseHint {
+                discoveredMultiFramePIDs.insert(group.modeAndPID)
+                try await configureTargetLocked(ecu: group.ecu, requiresFlowControl: true)
+                let fullRaw = try await sendGuardedLocked(group.modeAndPID, timeout: 2.0)
+                let fullPayload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: fullRaw)
+                payload = fullPayload
+                evalResult = evaluateGroup(group, payload: payload, timestamp: Date())
             }
 
-            if readings.isEmpty {
+            if evalResult.readings.isEmpty {
                 recordFailure(for: group)
             } else {
                 recordSuccess(for: group)
             }
-            return readings
+            return evalResult.readings
         } catch {
             recordFailure(for: group)
             return []
         }
+    }
+
+    private func evaluateGroup(
+        _ group: SensorPollGroup,
+        payload: [UInt8],
+        timestamp: Date
+    ) -> (readings: [SensorReading], hadOutOfBounds: Bool) {
+        var readings: [SensorReading] = []
+        readings.reserveCapacity(group.sensors.count)
+        var hadOutOfBounds = false
+
+        for sensor in group.sensors {
+            do {
+                let value = try FormulaEvaluator.shared.evaluate(sensor.equation, bytes: payload)
+                readings.append(
+                    SensorReading(
+                        sensorID: sensor.id,
+                        value: value,
+                        rawBytes: payload,
+                        timestamp: timestamp
+                    )
+                )
+            } catch FormulaError.outOfBoundsByte {
+                hadOutOfBounds = true
+            } catch {
+                continue
+            }
+        }
+        return (readings, hadOutOfBounds)
     }
 
     private func recordSuccess(for group: SensorPollGroup) {
@@ -207,6 +246,9 @@ actor ELM327Session {
 
     /// Tüm 11 Clio IV modülünden salt-okunur arıza kodu (DTC) taraması yapar (OBD 03/07 + UDS 19 02 FF)
     func scanAllDTCs(progressHandler: (@Sendable (ECUModule, Int, Int) -> Void)? = nil) async -> [ECUDTCReport] {
+        await acquireGate()
+        defer { releaseGate() }
+
         var reports: [ECUDTCReport] = []
         let allModules = ECUModule.allCases
         let total = allModules.count
@@ -217,8 +259,8 @@ actor ELM327Session {
             var note = "Temiz — Arıza kaydı yok"
 
             do {
-                try await configureTarget(ecu: ecu, requiresFlowControl: true)
-                let udsRaw = try await sendGuarded("1902FF", timeout: 2.0)
+                try await configureTargetLocked(ecu: ecu, requiresFlowControl: true)
+                let udsRaw = try await sendGuardedLocked("1902FF", timeout: 2.0)
                 let udsEntries = try ISOTPParser.parseUDSDTCs(from: udsRaw, ecu: ecu)
                 found.append(contentsOf: udsEntries)
             } catch ISOTPError.noData {
@@ -231,13 +273,13 @@ actor ELM327Session {
 
             // Motor beyninde standart OBD Mod 03 (Onaylı) ve Mod 07 (Bekleyen) kontrolü
             if ecu == .ecm {
-                if let raw03 = try? await sendGuarded("03", timeout: 2.0),
+                if let raw03 = try? await sendGuardedLocked("03", timeout: 2.0),
                    let obd03 = try? ISOTPParser.parseOBDDTCs(from: raw03, isPending: false, ecu: .ecm) {
                     for item in obd03 where !found.contains(where: { $0.code == item.code }) {
                         found.append(item)
                     }
                 }
-                if let raw07 = try? await sendGuarded("07", timeout: 2.0),
+                if let raw07 = try? await sendGuardedLocked("07", timeout: 2.0),
                    let obd07 = try? ISOTPParser.parseOBDDTCs(from: raw07, isPending: true, ecu: .ecm) {
                     for item in obd07 where !found.contains(where: { $0.code == item.code }) {
                         found.append(item)
@@ -261,33 +303,64 @@ actor ELM327Session {
 
         // Flow control'ü temizle
         activeFlowControlKey = nil
-        _ = try? await sendGuarded("ATFCSM0", timeout: 1.0)
+        _ = try? await sendGuardedLocked("ATFCSM0", timeout: 1.0)
         return reports
     }
 
-    // MARK: - Private
+    // MARK: - Serialization Gate & Transport Helpers
 
-    private func configureTarget(ecu: ECUModule, requiresFlowControl: Bool) async throws {
+    private func acquireGate() async {
+        if !isGateLocked {
+            isGateLocked = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            gateWaiters.append(continuation)
+        }
+    }
+
+    private func releaseGate() {
+        if !gateWaiters.isEmpty {
+            let next = gateWaiters.removeFirst()
+            next.resume()
+        } else {
+            isGateLocked = false
+        }
+    }
+
+    func configureTarget(ecu: ECUModule, requiresFlowControl: Bool) async throws {
+        await acquireGate()
+        defer { releaseGate() }
+        try await configureTargetLocked(ecu: ecu, requiresFlowControl: requiresFlowControl)
+    }
+
+    func sendGuarded(_ command: String, timeout: TimeInterval) async throws -> String {
+        await acquireGate()
+        defer { releaseGate() }
+        return try await sendGuardedLocked(command, timeout: timeout)
+    }
+
+    private func configureTargetLocked(ecu: ECUModule, requiresFlowControl: Bool) async throws {
         if activeECU != ecu {
-            _ = try await sendGuarded("ATSH\(ecu.txHeader)", timeout: 1.0)
-            _ = try await sendGuarded("ATCRA\(ecu.rxHeader)", timeout: 1.0)
+            _ = try await sendGuardedLocked("ATSH\(ecu.txHeader)", timeout: 1.0)
+            _ = try await sendGuardedLocked("ATCRA\(ecu.rxHeader)", timeout: 1.0)
             activeECU = ecu
         }
 
         let desiredFC = requiresFlowControl ? ecu.txHeader : "OFF"
         if activeFlowControlKey != desiredFC {
             if requiresFlowControl {
-                _ = try await sendGuarded("ATFCSH\(ecu.txHeader)", timeout: 1.0)
-                _ = try await sendGuarded("ATFCSD300000", timeout: 1.0)
-                _ = try await sendGuarded("ATFCSM1", timeout: 1.0)
+                _ = try await sendGuardedLocked("ATFCSH\(ecu.txHeader)", timeout: 1.0)
+                _ = try await sendGuardedLocked("ATFCSD300000", timeout: 1.0)
+                _ = try await sendGuardedLocked("ATFCSM1", timeout: 1.0)
             } else {
-                _ = try await sendGuarded("ATFCSM0", timeout: 1.0)
+                _ = try await sendGuardedLocked("ATFCSM0", timeout: 1.0)
             }
             activeFlowControlKey = desiredFC
         }
     }
 
-    private func sendGuarded(_ command: String, timeout: TimeInterval) async throws -> String {
+    private func sendGuardedLocked(_ command: String, timeout: TimeInterval) async throws -> String {
         guard Self.isAllowedCommand(command) else {
             appendLog(direction: "BLOCKED", message: command)
             throw TransportError.commandBlocked(command)

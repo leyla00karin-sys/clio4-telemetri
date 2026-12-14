@@ -53,9 +53,15 @@ final class BLEELM327Transport: NSObject, ObservableObject, OBDTransport {
     private var writeCharacteristic: CBCharacteristic?
 
     private var connectContinuation: CheckedContinuation<Void, Error>?
+    private var connectTimeoutWorkItem: DispatchWorkItem?
     private var commandContinuation: CheckedContinuation<String, Error>?
     private var commandTimeoutWorkItem: DispatchWorkItem?
     private var responseBuffer: String = ""
+
+    private var pendingServiceDiscoveries: Set<CBUUID> = []
+    private var notifyCharacteristicRank: Int = 0
+    private var writeCharacteristicRank: Int = 0
+    private var isSubscribingNotify: Bool = false
 
     private var onDisconnectHandler: (() -> Void)?
 
@@ -122,9 +128,15 @@ final class BLEELM327Transport: NSObject, ObservableObject, OBDTransport {
 
                 self.failPendingConnect(TransportError.connectionFailed("Yeni bağlantı başlatıldı"))
                 self.connectContinuation = continuation
+                self.stateLock.lock()
                 self.connectedPeripheral = peripheral
                 self.notifyCharacteristic = nil
                 self.writeCharacteristic = nil
+                self.stateLock.unlock()
+                self.pendingServiceDiscoveries.removeAll()
+                self.notifyCharacteristicRank = 0
+                self.writeCharacteristicRank = 0
+                self.isSubscribingNotify = false
                 peripheral.delegate = self
 
                 self.centralManager.connect(peripheral, options: nil)
@@ -136,6 +148,7 @@ final class BLEELM327Transport: NSObject, ObservableObject, OBDTransport {
                         self.failPendingConnect(TransportError.timeout("BLE bağlantı zaman aşımı"))
                     }
                 }
+                self.connectTimeoutWorkItem = timeoutItem
                 self.bleQueue.asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
             }
         }
@@ -150,7 +163,10 @@ final class BLEELM327Transport: NSObject, ObservableObject, OBDTransport {
                 }
                 self.failPendingCommand(TransportError.notConnected)
                 self.failPendingConnect(TransportError.notConnected)
-                if let p = self.connectedPeripheral {
+                self.stateLock.lock()
+                let peripheralToCancel = self.connectedPeripheral
+                self.stateLock.unlock()
+                if let p = peripheralToCancel {
                     self.centralManager.cancelPeripheralConnection(p)
                 }
                 self.cleanupConnectionState()
@@ -171,8 +187,12 @@ final class BLEELM327Transport: NSObject, ObservableObject, OBDTransport {
                     continuation.resume(throwing: TransportError.notConnected)
                     return
                 }
-                guard let peripheral = self.connectedPeripheral,
-                      let txChar = self.writeCharacteristic,
+                self.stateLock.lock()
+                let peripheral = self.connectedPeripheral
+                let txChar = self.writeCharacteristic
+                self.stateLock.unlock()
+                guard let peripheral,
+                      let txChar,
                       peripheral.state == .connected else {
                     continuation.resume(throwing: TransportError.notConnected)
                     return
@@ -208,6 +228,12 @@ final class BLEELM327Transport: NSObject, ObservableObject, OBDTransport {
     // MARK: - Helpers (bleQueue üzerinde çalışır)
 
     private func cleanupConnectionState() {
+        connectTimeoutWorkItem?.cancel()
+        connectTimeoutWorkItem = nil
+        pendingServiceDiscoveries.removeAll()
+        notifyCharacteristicRank = 0
+        writeCharacteristicRank = 0
+        isSubscribingNotify = false
         stateLock.lock()
         connectedPeripheral = nil
         notifyCharacteristic = nil
@@ -221,12 +247,16 @@ final class BLEELM327Transport: NSObject, ObservableObject, OBDTransport {
     }
 
     private func failPendingConnect(_ error: Error) {
+        connectTimeoutWorkItem?.cancel()
+        connectTimeoutWorkItem = nil
         guard let cont = connectContinuation else { return }
         connectContinuation = nil
         cont.resume(throwing: error)
     }
 
     private func succeedPendingConnect() {
+        connectTimeoutWorkItem?.cancel()
+        connectTimeoutWorkItem = nil
         guard let cont = connectContinuation else { return }
         connectContinuation = nil
         cont.resume()
@@ -324,7 +354,9 @@ extension BLEELM327Transport: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        stateLock.lock()
         let handler = onDisconnectHandler
+        stateLock.unlock()
         cleanupConnectionState()
         failPendingConnect(TransportError.notConnected)
         failPendingCommand(TransportError.notConnected)
@@ -344,47 +376,83 @@ extension BLEELM327Transport: CBCentralManagerDelegate, CBPeripheralDelegate {
             failPendingConnect(TransportError.connectionFailed("GATT servisi bulunamadı"))
             return
         }
-        for service in services {
+        // Bilinen OBD/Vgate servislerini önce keşfet, tüm servislerin karakteristik keşfini takip et
+        let prioritized = services.sorted { lhs, rhs in
+            let lKnown = Self.knownServiceUUIDs.contains(lhs.uuid)
+            let rKnown = Self.knownServiceUUIDs.contains(rhs.uuid)
+            return lKnown && !rKnown
+        }
+        pendingServiceDiscoveries = Set(prioritized.map(\.uuid))
+        for service in prioritized {
             peripheral.discoverCharacteristics(nil, for: service)
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let chars = service.characteristics else { return }
+        pendingServiceDiscoveries.remove(service.uuid)
 
-        // Öncelikli UUID eşleştirmesi + dinamik notify/write fallback
-        for c in chars {
-            let props = c.properties
-            let canNotify = props.contains(.notify) || props.contains(.indicate)
-            let canWrite = props.contains(.write) || props.contains(.writeWithoutResponse)
+        if error == nil, let chars = service.characteristics {
+            let isKnownService = Self.knownServiceUUIDs.contains(service.uuid)
 
-            if canNotify {
-                if notifyCharacteristic == nil || Self.preferredNotifyUUIDs.contains(c.uuid) {
-                    notifyCharacteristic = c
+            // Öncelik sırası: 3 = bilinen OBD karakteristik UUID, 2 = bilinen OBD servisi, 1 = genel fallback
+            stateLock.lock()
+            for c in chars {
+                let props = c.properties
+                let canNotify = props.contains(.notify) || props.contains(.indicate)
+                let canWrite = props.contains(.write) || props.contains(.writeWithoutResponse)
+
+                if canNotify {
+                    let rank = Self.preferredNotifyUUIDs.contains(c.uuid) ? 3 : (isKnownService ? 2 : 1)
+                    if notifyCharacteristic == nil || rank > notifyCharacteristicRank {
+                        notifyCharacteristic = c
+                        notifyCharacteristicRank = rank
+                    }
+                }
+                if canWrite {
+                    let rank = Self.preferredWriteUUIDs.contains(c.uuid) ? 3 : (isKnownService ? 2 : 1)
+                    if writeCharacteristic == nil || rank > writeCharacteristicRank {
+                        writeCharacteristic = c
+                        writeCharacteristicRank = rank
+                    }
                 }
             }
-            if canWrite {
-                if writeCharacteristic == nil || Self.preferredWriteUUIDs.contains(c.uuid) {
-                    writeCharacteristic = c
-                }
-            }
+            stateLock.unlock()
         }
 
-        if let rx = notifyCharacteristic, writeCharacteristic != nil {
+        // Tercih edilen OBD karakteristikleri bulunmadıkça tüm servislerin keşfini bekle
+        let foundPreferredPair = notifyCharacteristicRank == 3 && writeCharacteristicRank == 3
+        guard foundPreferredPair || pendingServiceDiscoveries.isEmpty else { return }
+
+        stateLock.lock()
+        let rx = notifyCharacteristic
+        let tx = writeCharacteristic
+        stateLock.unlock()
+
+        if let rx, tx != nil {
             if !rx.isNotifying {
-                peripheral.setNotifyValue(true, for: rx)
+                if !isSubscribingNotify {
+                    isSubscribingNotify = true
+                    peripheral.setNotifyValue(true, for: rx)
+                }
             } else {
                 finalizeBLEConnected(peripheral: peripheral)
             }
+        } else if pendingServiceDiscoveries.isEmpty {
+            failPendingConnect(TransportError.connectionFailed("OBD BLE GATT karakteristikleri bulunamadı"))
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         if let error {
+            isSubscribingNotify = false
             failPendingConnect(TransportError.connectionFailed("Bildirim aboneliği hatası: \(error.localizedDescription)"))
             return
         }
-        if characteristic == notifyCharacteristic && characteristic.isNotifying && writeCharacteristic != nil {
+        stateLock.lock()
+        let matchesNotify = (characteristic == notifyCharacteristic)
+        let hasWrite = (writeCharacteristic != nil)
+        stateLock.unlock()
+        if matchesNotify && characteristic.isNotifying && hasWrite {
             finalizeBLEConnected(peripheral: peripheral)
         }
     }

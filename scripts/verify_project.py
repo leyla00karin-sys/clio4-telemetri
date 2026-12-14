@@ -8,7 +8,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-EXPECTED_SENSOR_COUNT = 137
+EXPECTED_SENSOR_COUNT = 181
+EXPECTED_BASELINE_SENSOR_COUNT = 137
+EXPECTED_PYREN_SENSOR_COUNT = 44
+ALLOWED_SENSOR_PID_PREFIXES = ("01", "21", "22")
+ALLOWED_FORMULA_FUNCS = {"SIGNED", "INT", "ABS"}
 
 ECU_TO_HEADER = {
     "ecm": "7E0",
@@ -64,8 +68,9 @@ VERIFIED_ECU_AUDIT = {
 
 def extract_swift_sensors():
     catalog_files = [
-        os.path.join(ROOT, "Sources", "Models", "SensorCatalog.swift"),
-        os.path.join(ROOT, "Sources", "Models", "SensorCatalog+Packages.swift"),
+        ("baseline", os.path.join(ROOT, "Sources", "Models", "SensorCatalog.swift")),
+        ("baseline", os.path.join(ROOT, "Sources", "Models", "SensorCatalog+Packages.swift")),
+        ("pyren", os.path.join(ROOT, "Sources", "Models", "SensorCatalog+PyREN.swift")),
     ]
     sensors = []
     pattern = re.compile(
@@ -78,7 +83,7 @@ def extract_swift_sensors():
         r'equation:\s*"([^"]+)"',
         re.DOTALL,
     )
-    for path in catalog_files:
+    for origin, path in catalog_files:
         text = open(path, encoding="utf-8").read()
         for m in pattern.finditer(text):
             sid, name, short_name, ecu, pid, eq = m.groups()
@@ -90,8 +95,23 @@ def extract_swift_sensors():
                 "header": ECU_TO_HEADER[ecu],
                 "pid": pid,
                 "equation": eq,
+                "origin": origin,
             })
     return sensors
+
+
+def validate_formula_grammar(equation: str) -> str | None:
+    """FormulaEvaluator.swift ile birebir uyumlu token/gramer doğrulaması."""
+    if not re.fullmatch(r"[A-Za-z0-9_.\s+\-*/()]+", equation):
+        return f"Desteklenmeyen karakter: {equation}"
+    for ident in re.findall(r"[A-Za-z_]+", equation):
+        up = ident.upper()
+        if up in ALLOWED_FORMULA_FUNCS:
+            continue
+        if re.fullmatch(r"[A-Z]{1,2}", up):
+            continue
+        return f"Bilinmeyen tanimlayici '{ident}' in '{equation}'"
+    return None
 
 
 def byte_index(sym: str) -> int:
@@ -180,9 +200,15 @@ def main() -> int:
 
     # 1. SensorCatalog Integrity & Verified ECU Audit Parity
     swift_sensors = extract_swift_sensors()
-    print(f"Swift SensorCatalog toplam sensor: {len(swift_sensors)}")
+    baseline_sensors = [s for s in swift_sensors if s["origin"] == "baseline"]
+    pyren_sensors = [s for s in swift_sensors if s["origin"] == "pyren"]
+    print(f"Swift SensorCatalog toplam sensor: {len(swift_sensors)} ({len(baseline_sensors)} temel + {len(pyren_sensors)} PyREN CLIP)")
     if len(swift_sensors) != EXPECTED_SENSOR_COUNT:
         errors.append(f"Beklenen {EXPECTED_SENSOR_COUNT} sensor yerine {len(swift_sensors)} bulundu.")
+    if len(baseline_sensors) != EXPECTED_BASELINE_SENSOR_COUNT:
+        errors.append(f"Beklenen {EXPECTED_BASELINE_SENSOR_COUNT} temel sensor yerine {len(baseline_sensors)} bulundu.")
+    if len(pyren_sensors) != EXPECTED_PYREN_SENSOR_COUNT:
+        errors.append(f"Beklenen {EXPECTED_PYREN_SENSOR_COUNT} PyREN sensor yerine {len(pyren_sensors)} bulundu.")
 
     by_id = {}
     for s in swift_sensors:
@@ -191,6 +217,12 @@ def main() -> int:
         by_id[s["id"]] = s
         if "tpms" in s["id"].lower():
             errors.append(f"TPMS sensoru katalogdan kaldirilmali: {s['id']}")
+        pid_up = s["pid"].upper()
+        if not pid_up.startswith(ALLOWED_SENSOR_PID_PREFIXES) or not re.fullmatch(r"[0-9A-F]{4,6}", pid_up):
+            errors.append(f"Salt-okunur olmayan veya gecersiz PID: {s['id']} ({s['pid']})")
+        gram_err = validate_formula_grammar(s["equation"])
+        if gram_err:
+            errors.append(f"FormulaEvaluator uyumsuz formul ({s['id']}): {gram_err}")
 
     for sid, expected in VERIFIED_ECU_AUDIT.items():
         if sid not in by_id:
@@ -201,14 +233,20 @@ def main() -> int:
                 errors.append(f"ECU audit uyumsuzlugu {sid}: beklenen {expected}, bulunan {actual}")
     print(f"ECU JSON audit paritesi: {len(VERIFIED_ECU_AUDIT)} / {len(VERIFIED_ECU_AUDIT)} sensor dogrulandi.")
 
-    # 2. SimulatedELM327Transport 100% Coverage
+    # 2. SimulatedELM327Transport Coverage (100% Baseline + ECU Identity & IMA)
     sim_path = os.path.join(ROOT, "Sources", "OBD", "SimulatedELM327Transport.swift")
     sim_text = open(sim_path, encoding="utf-8").read()
     sim_cases = set(re.findall(r'case\s*\("([0-9A-F]+)",\s*"([0-9A-F]+)"\)', sim_text))
-    for s in swift_sensors:
+    for s in baseline_sensors:
         if (s["header"], s["pid"]) not in sim_cases:
             errors.append(f"SimulatedELM327Transport eksik PID: {s['id']} ({s['header']} {s['pid']})")
-    print(f"Simulator PID kapsami: {len(swift_sensors)} / {len(swift_sensors)} sensor dogrulandi.")
+    for ecu_name, hdr in ECU_TO_HEADER.items():
+        if f'"{hdr}"' not in sim_text:
+            errors.append(f"SimulatedELM327Transport eksik ECU header: {ecu_name} ({hdr})")
+    for ima_pid in ("22FDC5", "22FD0E", "22FD0F", "22FD10"):
+        if f'"{ima_pid}"' not in sim_text:
+            errors.append(f"SimulatedELM327Transport eksik EDC17C84 IMA DID: {ima_pid}")
+    print(f"Simulator PID kapsami: {len(baseline_sensors)} / {len(baseline_sensors)} temel sensor + 11 ECU kimlik + 4 IMA DID dogrulandi.")
 
     # 3. Formula Evaluation Boundary Test
     for fill in (0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF):
@@ -234,6 +272,54 @@ def main() -> int:
         if services != expected_services:
             errors.append(f"Salt-okunur izin listesi degismis: {services} != {expected_services}")
     print("Salt-okunur komut kilidi (ELM327Session) dogrulandi.")
+
+    # 4b. PyREN DTC Dictionary & Subtype Validation
+    pyren_dtc_path = os.path.join(ROOT, "Sources", "Models", "DTCDictionary+PyREN.swift")
+    if not os.path.exists(pyren_dtc_path):
+        errors.append("DTCDictionary+PyREN.swift bulunamadi.")
+    else:
+        dtc_text = open(pyren_dtc_path, encoding="utf-8").read()
+        total_dtc_entries = 0
+        total_sub_entries = 0
+        for ecu_name in ECU_TO_HEADER:
+            code_blk = re.search(rf'pyrenCodes_{ecu_name}:\s*\[String:\s*String\]\s*=\s*\[(.*?)\n\s*\]', dtc_text, re.DOTALL)
+            if not code_blk:
+                errors.append(f"DTCDictionary+PyREN.swift eksik ECU kod tablosu: {ecu_name}")
+            else:
+                keys = re.findall(r'^\s*"([^"]+)"\s*:', code_blk.group(1), re.MULTILINE)
+                total_dtc_entries += len(keys)
+                if len(keys) != len(set(keys)):
+                    errors.append(f"DTCDictionary+PyREN.swift tekrarlanan DTC anahtari ({ecu_name})")
+            sub_blk = re.search(rf'pyrenSubtypes_{ecu_name}:\s*\[String:\s*String\]\s*=\s*\[(.*?)\n\s*\]', dtc_text, re.DOTALL)
+            if not sub_blk:
+                errors.append(f"DTCDictionary+PyREN.swift eksik ECU subtype tablosu: {ecu_name}")
+            else:
+                skeys = re.findall(r'^\s*"([^"]+)"\s*:', sub_blk.group(1), re.MULTILINE)
+                total_sub_entries += len(skeys)
+                if len(skeys) != len(set(skeys)):
+                    errors.append(f"DTCDictionary+PyREN.swift tekrarlanan subtype anahtari ({ecu_name})")
+        if total_dtc_entries < 400 or total_sub_entries < 900:
+            errors.append(f"DTCDictionary+PyREN.swift beklenenden az kayit: {total_dtc_entries} DTC, {total_sub_entries} subtype")
+        isotp_text = open(os.path.join(ROOT, "Sources", "OBD", "ISOTPParser.swift"), encoding="utf-8").read()
+        if "subtypeByte: sub" not in isotp_text:
+            errors.append("ISOTPParser.parseUDSDTCs subtypeByte parametresini DTCDictionary.describe'a aktarmiyor.")
+        print(f"PyREN DTC sozlugu dogrulandi: {total_dtc_entries} ECU-DTC, {total_sub_entries} alt tip (11 ECU).")
+
+    # 4c. ECU Identity Read-Only UDS DID Validation
+    ecuid_model_path = os.path.join(ROOT, "Sources", "Models", "ECUIdentityModels.swift")
+    ecuid_sess_path = os.path.join(ROOT, "Sources", "OBD", "ELM327Session+Identity.swift")
+    if not os.path.exists(ecuid_model_path) or not os.path.exists(ecuid_sess_path):
+        errors.append("ECU Identity dosyalari eksik (ECUIdentityModels.swift / ELM327Session+Identity.swift).")
+    else:
+        ecuid_text = open(ecuid_model_path, encoding="utf-8").read()
+        id_dids = re.findall(r'case\s+\w+\s*=\s*"([0-9A-Fa-f]+)"', ecuid_text)
+        ima_dids = re.findall(r'return\s+"(22[0-9A-Fa-f]{4})"', ecuid_text)
+        if len(id_dids) < 6 or len(ima_dids) != 4:
+            errors.append(f"ECUIdentityModels.swift eksik DID tanimi: {len(id_dids)} kimlik DID, {len(ima_dids)} IMA DID")
+        for d in id_dids + ima_dids:
+            if not d.upper().startswith("22"):
+                errors.append(f"ECUIdentityModels.swift salt-okunur olmayan DID: {d}")
+        print(f"ECU Kimlik DID dogrulamasi: {len(id_dids)} UDS 22F1xx + {len(ima_dids)} IMA DID salt-okunur.")
 
     # 5. Swift Structural, Cross-Reference, Removed Symbols & iOS 16 Audit
     forbidden_ios17 = ["@Observable", "ContentUnavailableView", ".symbolEffect", "chartScrollableAxes", "SensoryFeedback"]
@@ -314,7 +400,7 @@ def main() -> int:
     if "    resources:" in proj_yml or "      - path: Resources/Assets.xcassets" not in proj_yml:
         errors.append("project.yml icinde Resources/Assets.xcassets sources: altinda olmali (resources: olmamali).")
 
-    for cfg in ("project.yml", os.path.join(".github", "workflows", "build-ipa.yml")):
+    for cfg in ("project.yml", "codemagic.yaml", os.path.join(".github", "workflows", "build-ipa.yml")):
         p = os.path.join(ROOT, cfg)
         if not os.path.exists(p) or os.path.getsize(p) < 100:
             errors.append(f"Eksik veya bos yapilandirma dosyasi: {p}")

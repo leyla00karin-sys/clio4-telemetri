@@ -48,6 +48,7 @@ enum VehicleSection: String, CaseIterable, Identifiable {
     case climateWinter = "Klima & Kışlık"
     case expertise = "Ekspertiz"
     case dtc = "Arıza Kodları"
+    case identity = "ECU Kimlik"
 
     var id: String { rawValue }
 }
@@ -162,12 +163,16 @@ final class TelemetryStore: ObservableObject {
         "ecm_rpm", "ecm_boost_abs", "ecm_rail_press", "ecm_dpf_temp"
     ]
 
-    // On-demand Ekspertiz & DTC
+    // On-demand Ekspertiz, DTC & ECU Kimlik
     @Published private(set) var isScanningExpertise: Bool = false
     @Published private(set) var lastExpertiseScanDate: Date?
     @Published private(set) var isScanningDTCs: Bool = false
     @Published private(set) var dtcScanProgressText: String = ""
     @Published private(set) var dtcReports: [ECUDTCReport] = []
+    @Published private(set) var isScanningECUIdentities: Bool = false
+    @Published private(set) var ecuIdentityProgressText: String = ""
+    @Published private(set) var ecuIdentityRecords: [ECUIdentityRecord] = []
+    @Published private(set) var lastECUIdentityScanDate: Date?
 
     // BLE, TripRecorder & Mi Band 6 alt yöneticileri
     let bleTransport = BLEELM327Transport()
@@ -184,6 +189,7 @@ final class TelemetryStore: ObservableObject {
     private var session: ELM327Session?
     private var pollingTask: Task<Void, Never>?
     private var recordingTask: Task<Void, Never>?
+    private var identityScanTask: Task<Void, Never>?
     private var wasRegenActive: Bool = false
     private var cancellables = Set<AnyCancellable>()
 
@@ -300,6 +306,10 @@ final class TelemetryStore: ObservableObject {
     }
 
     func disconnect() async {
+        identityScanTask?.cancel()
+        identityScanTask = nil
+        isScanningECUIdentities = false
+        ecuIdentityProgressText = ""
         pollingTask?.cancel()
         pollingTask = nil
         stopRecordingTimer()
@@ -323,6 +333,10 @@ final class TelemetryStore: ObservableObject {
 
     private func handleUnexpectedBLEDisconnect() {
         if case .connectedBLE = connectionState {
+            identityScanTask?.cancel()
+            identityScanTask = nil
+            isScanningECUIdentities = false
+            ecuIdentityProgressText = ""
             pollingTask?.cancel()
             pollingTask = nil
             stopRecordingTimer()
@@ -437,6 +451,50 @@ final class TelemetryStore: ObservableObject {
             self.dtcReports = reports
             self.isScanningDTCs = false
             self.dtcScanProgressText = ""
+            self.obdLogs = await session.recentLogs()
+        }
+    }
+
+    func scanECUIdentities() {
+        guard let session,
+              connectionState.isConnected,
+              !isScanningECUIdentities,
+              !isScanningDTCs,
+              !isScanningExpertise else { return }
+
+        isScanningECUIdentities = true
+        ecuIdentityProgressText = "Kimlik taraması başlatılıyor..."
+
+        identityScanTask?.cancel()
+        identityScanTask = Task { [weak self] in
+            guard let self else { return }
+
+            // Canlı polling döngüsünü temizce duraklat (ELM327 actor reentrancy / CAN başlık çakışmasını önler)
+            let previousPolling = self.pollingTask
+            previousPolling?.cancel()
+            self.pollingTask = nil
+            await previousPolling?.value
+
+            defer {
+                self.isScanningECUIdentities = false
+                self.ecuIdentityProgressText = ""
+                self.identityScanTask = nil
+                if self.connectionState.isConnected && self.pollingTask == nil {
+                    self.startPollingLoop()
+                }
+            }
+
+            guard !Task.isCancelled, self.connectionState.isConnected else { return }
+
+            let records = await session.scanAllECUIdentities { ecu, idx, total in
+                Task { @MainActor [weak self] in
+                    self?.ecuIdentityProgressText = "\(ecu.shortName) kimliği okunuyor (\(idx)/\(total))..."
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            self.ecuIdentityRecords = records
+            self.lastECUIdentityScanDate = Date()
             self.obdLogs = await session.recentLogs()
         }
     }
@@ -591,6 +649,8 @@ final class TelemetryStore: ObservableObject {
                     "medianav_voltage", "medianav_gps_sats", "medianav_fm_signal"
                 ])
             case .dtc:
+                targetIDs.append(contentsOf: ["ecm_rpm", "ecm_batt_voltage"])
+            case .identity:
                 targetIDs.append(contentsOf: ["ecm_rpm", "ecm_batt_voltage"])
             }
 

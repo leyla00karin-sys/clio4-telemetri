@@ -6,7 +6,8 @@ enum SensorCatalog {
         mainPackageSensors +
         pack2Sensors +
         pack3Sensors +
-        dpfIntermediateSlots
+        dpfIntermediateSlots +
+        pyrenCLIPSensors
     )
 
     static let byID: [String: SensorDefinition] = {

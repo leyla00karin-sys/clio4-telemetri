@@ -127,7 +127,11 @@ final class FormulaEvaluator {
                     return Double(signedVal)
                 }
                 let val = try eval(arg, bytes: bytes)
-                let u8 = UInt8(clamping: Int(val.rounded()))
+                guard val.isFinite else {
+                    throw FormulaError.syntaxError("SIGNED() için sonlu olmayan değer")
+                }
+                let clamped = max(0.0, min(255.0, val.rounded()))
+                let u8 = UInt8(clamping: Int(clamped))
                 return Double(Int8(bitPattern: u8))
             case .intFloor:
                 let val = try eval(arg, bytes: bytes)

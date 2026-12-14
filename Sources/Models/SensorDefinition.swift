@@ -30,6 +30,7 @@ enum SensorSourceTag: String, Codable {
     case csvPack2 = "Ek Paket 2"
     case csvPack3 = "Ek Paket 3 Ekspertiz"
     case coreEDC17 = "EDC17C84 Temel Motor"
+    case pyrenCLIP = "PyREN CLIP (X98)"
 }
 
 struct SensorDefinition: Identifiable, Hashable {

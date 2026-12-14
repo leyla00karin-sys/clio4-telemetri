@@ -64,6 +64,10 @@ final class SimulatedELM327Transport: OBDTransport {
             return "4700\r>"
         }
 
+        if let identityResponse = simulatedIdentityResponse(header: currentHeader, pid: cmd) {
+            return identityResponse + "\r>"
+        }
+
         guard let response = buildUDSResponse(header: currentHeader, pid: cmd) else {
             return "NO DATA\r>"
         }
@@ -476,10 +480,183 @@ final class SimulatedELM327Transport: OBDTransport {
             let end = min(offset + chunkHexSize, chars.count)
             let chunk = String(chars[offset..<end])
             lines.append(String(format: "%X:%@", seq, chunk))
-            seq += 1
+            seq = (seq + 1) & 0xF
             offset = end
         }
         return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Simulated UDS 22F1xx Identity & EDC17C84 IMA Responses
+
+    private func simulatedIdentityResponse(header: String, pid: String) -> String? {
+        // EDC17C84 (7E0) Doğrulanmış Enjektör IMA Kodları (PyREN FG0111733 / DDT2000)
+        if header == "7E0" {
+            switch pid {
+            case "22FDC5": return encode22ASCII(pid, "8I7A2K5")
+            case "22FD0E": return encode22ASCII(pid, "6B4E9M2")
+            case "22FD0F": return encode22ASCII(pid, "A3H8N1C")
+            case "22FD10": return encode22ASCII(pid, "7K2D5P8")
+            default: break
+            }
+        }
+
+        guard pid.hasPrefix("22F1") else { return nil }
+
+        let demoVIN = "VF15R0G0H59123456"
+
+        struct MockECUIdentity {
+            let partNumber: String       // 22F187
+            let vin: String?             // 22F190 (nil -> 7F 22 31)
+            let hardwareNumber: String   // 22F191
+            let softwareNumber: String   // 22F194
+            let softwareVersion: String  // 22F195
+            let calibrationRef: String?  // 22F188
+            let supplier: String         // 22F18A
+            let serialNumber: String?    // 22F18C
+        }
+
+        let catalog: [String: MockECUIdentity] = [
+            "7E0": MockECUIdentity(
+                partNumber: "237107231R",
+                vin: demoVIN,
+                hardwareNumber: "237106154R",
+                softwareNumber: "10SW024680",
+                softwareVersion: "G10_240_620",
+                calibrationRef: "237618492R",
+                supplier: "BOSCH EDC17C84",
+                serialNumber: "0281034218001948"
+            ),
+            "743": MockECUIdentity(
+                partNumber: "248106812R",
+                vin: demoVIN,
+                hardwareNumber: "248101140R",
+                softwareNumber: "SW14.08.02",
+                softwareVersion: "08.02",
+                calibrationRef: "248109921R",
+                supplier: "JCI / VISTEON",
+                serialNumber: "TDB98PH20048192"
+            ),
+            "745": MockECUIdentity(
+                partNumber: "284B17689R",
+                vin: demoVIN,
+                hardwareNumber: "284B10412R",
+                softwareNumber: "T4VS_PH2_11",
+                softwareVersion: "11.04",
+                calibrationRef: "284B19820R",
+                supplier: "CONTINENTAL",
+                serialNumber: "BCM492018003421"
+            ),
+            "74D": MockECUIdentity(
+                partNumber: "284B64521R",
+                vin: demoVIN,
+                hardwareNumber: "284B60118R",
+                softwareNumber: "EMM_T4_07",
+                softwareVersion: "07.12",
+                calibrationRef: "284B68810R",
+                supplier: "LEAR CORP",
+                serialNumber: "EMM18054291003"
+            ),
+            "740": MockECUIdentity(
+                partNumber: "476608914R",
+                vin: demoVIN,
+                hardwareNumber: "476601205R",
+                softwareNumber: "ESP90_X98",
+                softwareVersion: "05.41",
+                calibrationRef: "476609102R",
+                supplier: "BOSCH ESP9.0",
+                serialNumber: "026595631200841"
+            ),
+            "742": MockECUIdentity(
+                partNumber: "488103412R",
+                vin: demoVIN,
+                hardwareNumber: "488100981R",
+                softwareNumber: "EPS_X98_04",
+                softwareVersion: "04.20",
+                calibrationRef: nil,
+                supplier: "JTEKT",
+                serialNumber: "EPS180329104"
+            ),
+            "74E": MockECUIdentity(
+                partNumber: "259904721R",
+                vin: nil, // Opsiyonel VIN desteklemeyen alt modül -> 7F 22 31 test senaryosu
+                hardwareNumber: "259901102R",
+                softwareNumber: "UPA_B5_03",
+                softwareVersion: "03.14",
+                calibrationRef: nil,
+                supplier: "BOSCH PARK",
+                serialNumber: "026303319402"
+            ),
+            "744": MockECUIdentity(
+                partNumber: "275105832R",
+                vin: nil,
+                hardwareNumber: "275101040R",
+                softwareNumber: "CAMAN_02",
+                softwareVersion: "02.09",
+                calibrationRef: nil,
+                supplier: "VALEO CLIMATE",
+                serialNumber: nil
+            ),
+            "799": MockECUIdentity(
+                partNumber: "285903198R",
+                vin: demoVIN,
+                hardwareNumber: "285900811R",
+                softwareNumber: "HFM_X98_06",
+                softwareVersion: "06.03",
+                calibrationRef: "285907741R",
+                supplier: "CONTINENTAL",
+                serialNumber: "HFM982104829"
+            ),
+            "752": MockECUIdentity(
+                partNumber: "985104219R",
+                vin: demoVIN,
+                hardwareNumber: "985101015R",
+                softwareNumber: "ACU_AB10",
+                softwareVersion: "10.02",
+                calibrationRef: "985108412R",
+                supplier: "AUTOLIV",
+                serialNumber: "ALV1804921840"
+            ),
+            "712": MockECUIdentity(
+                partNumber: "281157892R",
+                vin: demoVIN,
+                hardwareNumber: "281150912R",
+                softwareNumber: "ULC3_9.1.3",
+                softwareVersion: "9.1.3",
+                calibrationRef: "281159001R",
+                supplier: "LG ELECTRONICS",
+                serialNumber: "LAN5200WR481920"
+            )
+        ]
+
+        guard let info = catalog[header] else { return nil }
+
+        switch pid {
+        case "22F187": return encode22ASCII(pid, info.partNumber)
+        case "22F190":
+            guard let vin = info.vin else { return "7F2231" }
+            return encode22ASCII(pid, vin)
+        case "22F191": return encode22ASCII(pid, info.hardwareNumber)
+        case "22F194": return encode22ASCII(pid, info.softwareNumber)
+        case "22F195": return encode22ASCII(pid, info.softwareVersion)
+        case "22F188":
+            guard let cal = info.calibrationRef else { return "7F2231" }
+            return encode22ASCII(pid, cal)
+        case "22F18A": return encode22ASCII(pid, info.supplier)
+        case "22F18C":
+            guard let sn = info.serialNumber else { return "7F2231" }
+            return encode22ASCII(pid, sn)
+        default:
+            return "7F2231"
+        }
+    }
+
+    private func encode22ASCII(_ pid: String, _ text: String) -> String {
+        let bytes = Array(text.utf8)
+        let suffix = String(pid.dropFirst(2))
+        if bytes.count <= 4 {
+            return encode22(pid, bytes)
+        }
+        return encodeMultiFrame(prefix: "62\(suffix)", payload: bytes)
     }
 
     private func u8(_ value: Double) -> UInt8 {
