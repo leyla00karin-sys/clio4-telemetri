@@ -55,7 +55,7 @@ struct CockpitView: View {
             }
             HStack(spacing: 10) {
                 Button {
-                    onOpenConnection()
+                    store.connectToPreferredBLEDevice()
                 } label: {
                     Label("Adaptöre Bağlan", systemImage: "dot.radiowaves.left.and.right")
                         .font(.caption.weight(.bold))

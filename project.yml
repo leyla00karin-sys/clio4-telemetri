@@ -34,7 +34,6 @@ targets:
         NSBluetoothPeripheralUsageDescription: "Vgate iCar Pro 2S OBD-II adaptörüne bağlanmak için Bluetooth erişimi gereklidir."
         UIBackgroundModes:
           - bluetooth-central
-          - audio
         UIApplicationSupportsIndirectInputEvents: true
         UILaunchScreen: {}
         UIUserInterfaceStyle: "Dark"

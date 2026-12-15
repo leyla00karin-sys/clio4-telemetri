@@ -174,23 +174,18 @@ final class TelemetryStore: ObservableObject {
     @Published private(set) var ecuIdentityRecords: [ECUIdentityRecord] = []
     @Published private(set) var lastECUIdentityScanDate: Date?
 
-    // BLE, TripRecorder & Mi Band 6 alt yöneticileri
+    // BLE ve TripRecorder alt yöneticileri
     let bleTransport = BLEELM327Transport()
     let tripRecorder = TripRecorder()
-    let miBandBridge = MiBandBridge()
-
-    @Published private(set) var isAppInBackground: Bool = false
-
-    var isMiBandAnyFeatureEnabled: Bool {
-        miBandBridge.isLiveStreamEnabled || miBandBridge.periodicSummaryMinutes > 0 || miBandBridge.isThresholdAlertsEnabled
-    }
 
     private var simTransport: SimulatedELM327Transport?
     private var session: ELM327Session?
     private var pollingTask: Task<Void, Never>?
     private var recordingTask: Task<Void, Never>?
     private var identityScanTask: Task<Void, Never>?
+    private var autoConnectTask: Task<Void, Never>?
     private var wasRegenActive: Bool = false
+    private var extraTabInterleaveCursor: Int = 0
     private var cancellables = Set<AnyCancellable>()
 
     private let maxHistoryPoints = 180
@@ -217,67 +212,77 @@ final class TelemetryStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
-
-        miBandBridge.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-    }
-
-    func setAppInBackground(_ inBackground: Bool) {
-        isAppInBackground = inBackground
-    }
-
-    func setMiBandLiveStreamEnabled(_ enabled: Bool) {
-        miBandBridge.isLiveStreamEnabled = enabled
-        miBandBridge.syncActivation(isOBDConnected: connectionState.isConnected)
-        pushCurrentMiBandSnapshot(force: true)
-    }
-
-    func toggleMiBandLiveStream() {
-        setMiBandLiveStreamEnabled(!miBandBridge.isLiveStreamEnabled)
-    }
-
-    func pushCurrentMiBandSnapshot(force: Bool = false) {
-        let snapshot = MiBandSnapshot(
-            coolantC: readings["ecm_coolant_temp"]?.value,
-            dpfTempC: readings["ecm_dpf_temp"]?.value,
-            turbineTempC: readings["ecm_turbine_temp"]?.value,
-            dpfSootG: readings["ecm_dpf_soot"]?.value,
-            dpfDiffMbar: readings["ecm_dpf_diff_press"]?.value,
-            rpm: readings["ecm_rpm"]?.value,
-            batteryV: analysis.battery.voltageV ?? analysis.battery.fallbackVoltageV,
-            isRegenActive: analysis.dpf.isRegenActive,
-            isConnected: connectionState.isConnected
-        )
-        miBandBridge.update(snapshot: snapshot, forceNowPlaying: force)
     }
 
     // MARK: - Bağlantı Yönetimi
 
+    static let preferredBLEDeviceName = "IOS-Vlink"
+
+    /// Sabit adaptöre (`IOS-Vlink`) tek dokunuşla tarayıp otomatik bağlanır
+    func connectToPreferredBLEDevice(timeout: TimeInterval = 10.0) {
+        autoConnectTask?.cancel()
+        autoConnectTask = Task { [weak self] in
+            guard let self else { return }
+            await self.disconnect(cancelAutoConnect: false)
+            guard !Task.isCancelled else { return }
+
+            let targetName = Self.preferredBLEDeviceName
+            if let existing = self.bleTransport.discoveredDevices.first(where: {
+                $0.name.localizedCaseInsensitiveContains(targetName)
+            }) {
+                await self.performBLEConnect(to: existing)
+                return
+            }
+
+            self.connectionState = .connecting("\(targetName) aranıyor...")
+            self.bleTransport.startScan()
+
+            let deadline = Date().addingTimeInterval(timeout)
+            while !Task.isCancelled && Date() < deadline {
+                if let match = self.bleTransport.discoveredDevices.first(where: {
+                    $0.name.localizedCaseInsensitiveContains(targetName)
+                }) {
+                    self.bleTransport.stopScan()
+                    await self.performBLEConnect(to: match)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+
+            guard !Task.isCancelled else { return }
+            self.bleTransport.stopScan()
+            self.connectionState = .error("\(targetName) bulunamadı (Kontak açık mı?)")
+            self.updateIdleTimer()
+        }
+    }
+
     func connectToBLEDevice(_ device: DiscoveredBLEDevice) {
+        autoConnectTask?.cancel()
+        autoConnectTask = nil
         Task {
             await disconnect()
-            connectionState = .connecting(device.name)
-            do {
-                try await bleTransport.connect(to: device.id)
-                let newSession = ELM327Session(transport: bleTransport)
-                try await newSession.initializeAdapter()
-                self.session = newSession
-                self.connectionState = .connectedBLE(device.name)
-                updateIdleTimer()
-                miBandBridge.syncActivation(isOBDConnected: true)
-                pushCurrentMiBandSnapshot(force: true)
-                startPollingLoop()
-                if autoRecordOnBLEConnect && !tripRecorder.isRecording {
-                    tripRecorder.startRecording(isDemo: false)
-                    startRecordingTimer()
-                }
-            } catch {
-                await bleTransport.disconnect()
-                self.connectionState = .error(error.localizedDescription)
-                updateIdleTimer()
+            await performBLEConnect(to: device)
+        }
+    }
+
+    private func performBLEConnect(to device: DiscoveredBLEDevice) async {
+        connectionState = .connecting(device.name)
+        do {
+            try await bleTransport.connect(to: device.id)
+            let newSession = ELM327Session(transport: bleTransport)
+            try await newSession.initializeAdapter()
+            self.session = newSession
+            self.connectionState = .connectedBLE(device.name)
+            updateIdleTimer()
+            startPollingLoop()
+            if autoRecordOnBLEConnect && !tripRecorder.isRecording {
+                tripRecorder.startRecording(isDemo: false)
+                startRecordingTimer()
             }
+        } catch {
+            await bleTransport.disconnect()
+            self.connectionState = .error(error.localizedDescription)
+            updateIdleTimer()
         }
     }
 
@@ -296,8 +301,6 @@ final class TelemetryStore: ObservableObject {
                 self.session = newSession
                 self.connectionState = .connectedDemo(self.demoScenario)
                 updateIdleTimer()
-                miBandBridge.syncActivation(isOBDConnected: true)
-                pushCurrentMiBandSnapshot(force: true)
                 startPollingLoop()
             } catch {
                 self.connectionState = .error(error.localizedDescription)
@@ -305,7 +308,12 @@ final class TelemetryStore: ObservableObject {
         }
     }
 
-    func disconnect() async {
+    func disconnect(cancelAutoConnect: Bool = true) async {
+        if cancelAutoConnect {
+            autoConnectTask?.cancel()
+            autoConnectTask = nil
+        }
+        bleTransport.stopScan()
         identityScanTask?.cancel()
         identityScanTask = nil
         isScanningECUIdentities = false
@@ -327,7 +335,6 @@ final class TelemetryStore: ObservableObject {
         pollRateHz = 0.0
         skippedECUCount = 0
         wasRegenActive = false
-        miBandBridge.resetSessionState()
         updateIdleTimer()
     }
 
@@ -350,7 +357,6 @@ final class TelemetryStore: ObservableObject {
             pollRateHz = 0.0
             skippedECUCount = 0
             connectionState = .error("BLE bağlantısı kesildi")
-            miBandBridge.resetSessionState()
             updateIdleTimer()
         }
     }
@@ -508,6 +514,19 @@ final class TelemetryStore: ObservableObject {
 
     // MARK: - Akıllı Öncelikli Polling Zamanlayıcısı
 
+    /// Kayıt aktifken sekmeden bağımsız kesintisiz sorgulanan hızlı çekirdek sürüş grubu (~1 sn)
+    /// Not: `ecm_fuel_rate`, `ecm_fuel_qty` + `ecm_rpm` değerlerinden `applyReadings` içinde anlık türetilir.
+    static let coreFastDrivingIDs: [String] = [
+        "ecm_rpm", "ecm_speed", "ecm_gear", "ecm_boost_abs", "ecm_boost_target",
+        "ecm_rail_press", "ecm_fuel_qty", "ecm_engine_load", "ecm_pedal_pos"
+    ]
+
+    /// Kayıt aktifken sekmeden bağımsız kesintisiz sorgulanan orta çekirdek sürüş grubu (~2 sn)
+    static let coreMediumDrivingIDs: [String] = [
+        "ecm_coolant_temp", "ecm_oil_temp", "ecm_turbine_temp", "ecm_dpf_temp",
+        "ecm_dpf_soot", "ecm_dpf_diff_press", "ecm_dpf_state", "ecm_comb_mode", "ecm_oil_dilution"
+    ]
+
     private func startPollingLoop() {
         pollingTask?.cancel()
         pollingTask = Task { [weak self] in
@@ -517,10 +536,12 @@ final class TelemetryStore: ObservableObject {
                 guard let session = self.session, self.connectionState.isConnected else { break }
 
                 let cycleStart = Date()
+                let watched = self.watchedSensorID
                 let groups = self.groupsForCurrentCycle(cycleIndex: cycleIndex)
                 for group in groups {
                     if Task.isCancelled { break }
-                    let result = await session.pollGroup(group)
+                    let isWatchedGroup = watched != nil && group.sensors.contains(where: { $0.id == watched })
+                    let result = await session.pollGroup(group, bypassCooldown: isWatchedGroup)
                     if !result.isEmpty {
                         self.applyReadings(result)
                     }
@@ -536,149 +557,162 @@ final class TelemetryStore: ObservableObject {
                 }
 
                 cycleIndex += 1
-                let pauseNs = isPocketBackgroundPollingActive
-                    ? 900_000_000
-                    : self.pollingSpeed.interCyclePauseNs
-                try? await Task.sleep(nanoseconds: pauseNs)
+                try? await Task.sleep(nanoseconds: self.pollingSpeed.interCyclePauseNs)
             }
         }
     }
 
-    private var isPocketBackgroundPollingActive: Bool {
-        isAppInBackground && miBandBridge.isPocketPollingOnlyInBackground && isMiBandAnyFeatureEnabled
-    }
-
-    private func groupsForCurrentCycle(cycleIndex: Int) -> [SensorPollGroup] {
-        if isPocketBackgroundPollingActive {
-            var pocketIDs = ["ecm_coolant_temp", "ecm_dpf_temp", "ecm_turbine_temp"]
-            if cycleIndex % 3 == 0 {
-                pocketIDs.append(contentsOf: [
-                    "ecm_dpf_soot", "ecm_dpf_diff_press", "ecm_comb_mode",
-                    "ecm_dpf_state", "ecm_rpm", "ecm_batt_voltage"
-                ])
-            }
-            return SensorCatalog.pollGroups(for: pocketIDs)
-        }
-
+    func groupsForCurrentCycle(cycleIndex: Int) -> [SensorPollGroup] {
         var targetIDs: [String] = []
 
-        // Eğer kullanıcı tek bir sensör müfettişi açtıysa onu yüksek öncelikte tut
+        // Kullanıcı tek bir sensör müfettişi açtıysa onu en yüksek öncelikte tut
         if let watched = watchedSensorID {
             targetIDs.append(watched)
         }
 
+        if tripRecorder.isRecording {
+            // Kayıt aktifken sekme ne olursa olsun çekirdek sürüş sensörleri kesintisiz sorgulanır
+            targetIDs.append(contentsOf: Self.coreFastDrivingIDs)
+            if cycleIndex % 2 == 0 {
+                targetIDs.append(contentsOf: Self.coreMediumDrivingIDs)
+            }
+
+            if selectedTab == .cockpit {
+                if cycleIndex % 2 == 0 {
+                    targetIDs.append(contentsOf: ["ecm_intake_temp", "ecm_slope_pct"])
+                }
+                if cycleIndex % 25 == 0 {
+                    targetIDs.append(contentsOf: ["ecm_atmo_press", "cluster_fuel_l2", "cluster_ambient_temp"])
+                }
+            } else {
+                // Aktif sekmeye özel ek sensörleri BLE hattını boğmadan araya serpiştir (düşük öncelikli dilimleme)
+                let alreadyQueued = Set(targetIDs)
+                let extraIDs = tabSpecificSensorIDs(cycleIndex: cycleIndex).filter { !alreadyQueued.contains($0) }
+                if !extraIDs.isEmpty {
+                    let sliceLimit = min(4, extraIDs.count)
+                    let start = extraTabInterleaveCursor % extraIDs.count
+                    for offset in 0..<sliceLimit {
+                        targetIDs.append(extraIDs[(start + offset) % extraIDs.count])
+                    }
+                    extraTabInterleaveCursor = (start + sliceLimit) % extraIDs.count
+                }
+            }
+        } else {
+            targetIDs.append(contentsOf: tabSpecificSensorIDs(cycleIndex: cycleIndex))
+
+            // Arka plan kritik gözcüler (yalnızca ECM 7E0 — başka ECU'ya geçip hattı yavaşlatmaz)
+            if selectedTab != .cockpit && cycleIndex % 6 == 1 {
+                targetIDs.append(contentsOf: [
+                    "ecm_comb_mode", "ecm_dpf_state", "ecm_dpf_temp", "ecm_dpf_soot",
+                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_turbine_temp"
+                ])
+            }
+        }
+
+        return SensorCatalog.pollGroups(for: targetIDs)
+    }
+
+    private func tabSpecificSensorIDs(cycleIndex: Int) -> [String] {
+        var ids: [String] = []
+
         switch selectedTab {
         case .cockpit:
             // Kokpit hızlı döngü: SADECE ECM (7E0) — normal sürüşte SIFIR CAN header değişimi!
-            targetIDs.append(contentsOf: [
-                "ecm_rpm", "ecm_speed", "ecm_gear", "ecm_boost_abs", "ecm_boost_target",
-                "ecm_rail_press", "ecm_fuel_qty", "ecm_pedal_pos", "ecm_engine_load"
-            ])
-            if cycleIndex % 3 == 0 {
-                targetIDs.append(contentsOf: [
-                    "ecm_coolant_temp", "ecm_turbine_temp", "ecm_intake_temp",
-                    "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press",
-                    "ecm_comb_mode", "ecm_dpf_state", "ecm_oil_dilution", "ecm_slope_pct"
-                ])
+            ids.append(contentsOf: Self.coreFastDrivingIDs)
+            if cycleIndex % 2 == 0 {
+                ids.append(contentsOf: Self.coreMediumDrivingIDs)
+                ids.append(contentsOf: ["ecm_intake_temp", "ecm_slope_pct"])
             }
-            // Atmosfer basıncı (ilk saniyede kilitlenir) + Cluster (743) depo yakıtı & dış sıcaklık her 25 döngüde bir
+            // Atmosfer basıncı + Cluster (743) depo yakıtı & dış sıcaklık her 25 döngüde bir
             if cycleIndex % 25 == 0 {
-                targetIDs.append(contentsOf: ["ecm_atmo_press", "cluster_fuel_l2", "cluster_ambient_temp"])
+                ids.append(contentsOf: ["ecm_atmo_press", "cluster_fuel_l2", "cluster_ambient_temp"])
             }
 
         case .analysis:
             switch analysisSection {
             case .overview:
-                targetIDs.append(contentsOf: [
+                ids.append(contentsOf: [
                     "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press", "ecm_comb_mode", "ecm_dpf_state",
                     "ecm_oil_dilution", "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
                     "ecm_inj_bal_1", "ecm_inj_bal_2", "ecm_inj_bal_3", "ecm_inj_bal_4",
-                    "ecm_coolant_temp", "ecm_turbine_temp", "ecm_batt_voltage", "ecm_batt_soc"
+                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_turbine_temp", "ecm_batt_voltage", "ecm_batt_soc",
+                    "ecm_egr_pos", "ecm_vnt_duty"
                 ])
                 if cycleIndex % 2 == 0 {
-                    targetIDs.append(contentsOf: [
+                    ids.append(contentsOf: [
                         "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "bcm_crank_min_v", "bcm_sof_status"
                     ])
                 }
             case .dpf:
-                targetIDs.append(contentsOf: [
-                    "ecm_dpf_soot", "ecm_dpf_regen_rem_soot", "ecm_dpf_temp", "ecm_dpf_diff_press",
-                    "ecm_comb_mode", "ecm_dpf_state",
-                    "ecm_oil_dilution", "ecm_egr_cmd", "ecm_nox_mass", "ecm_nox_since_dpf"
+                ids.append(contentsOf: [
+                    "ecm_dpf_soot", "ecm_dpf_regen_rem_soot", "ecm_dpf_temp", "ecm_dpf_temp_target",
+                    "ecm_dpf_diff_press", "ecm_dpf_gas_flow", "ecm_comb_mode", "ecm_dpf_state",
+                    "ecm_oil_dilution", "ecm_egr_cmd", "ecm_egr_pos", "ecm_nox_mass", "ecm_nox_since_dpf"
                 ])
                 if cycleIndex % 15 == 0 {
-                    targetIDs.append(contentsOf: [
+                    ids.append(contentsOf: [
+                        "ecm_dpf_dist_since_regen", "ecm_dpf_time_since_regen",
+                        "ecm_dpf_last_regen_dur", "ecm_dpf_soot_after_regen",
                         "ecm_dpf_int_1", "ecm_dpf_int_2", "ecm_dpf_int_3", "ecm_dpf_int_4", "ecm_dpf_int_5",
                         "ecm_dpf_int_6", "ecm_dpf_int_7", "ecm_dpf_int_8", "ecm_dpf_int_9", "ecm_dpf_int_10",
                         "ecm_nox_purge_total", "ecm_dpf_regen_ok_cnt", "ecm_dpf_regen_fail_cnt"
                     ])
                 }
             case .injectors:
-                targetIDs.append(contentsOf: [
+                ids.append(contentsOf: [
                     "ecm_inj_bal_1", "ecm_inj_bal_2", "ecm_inj_bal_3", "ecm_inj_bal_4",
                     "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
-                    "ecm_rail_press", "ecm_rail_target", "ecm_rpm", "ecm_fuel_qty"
+                    "ecm_rail_press", "ecm_rail_target", "ecm_rpm", "ecm_fuel_qty",
+                    "ecm_main_inj_flow", "ecm_post_inj_flow", "ecm_fuel_temp", "ecm_engine_torque"
                 ])
             case .battery:
-                targetIDs.append(contentsOf: [
+                ids.append(contentsOf: [
                     "ecm_batt_voltage", "ecm_batt_soc", "ecm_alt_power_w",
                     "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load",
                     "bcm_sleep_v", "bcm_crank_min_v", "bcm_battery_temp"
                 ])
                 if cycleIndex % 4 == 0 {
-                    targetIDs.append(contentsOf: ["ecm_total_starts", "cluster_voltage", "bcm_sof_status"])
+                    ids.append(contentsOf: ["ecm_total_starts", "cluster_voltage", "bcm_sof_status"])
                 }
             }
 
         case .vehicle:
             switch vehicleSection {
             case .park:
-                targetIDs.append(contentsOf: [
+                ids.append(contentsOf: [
                     "park_closest", "park_sd", "park_si", "park_sgi", "park_sgd",
                     "emm_reverse_sw", "cluster_handbrake"
                 ])
             case .climateWinter:
-                targetIDs.append(contentsOf: [
+                ids.append(contentsOf: [
                     "caman_evap_temp", "caman_comp_watts",
                     "ecm_ptc_watts", "ecm_ptc_stage", "ecm_glow_pwm",
                     "ecm_fan_pwm", "ecm_fan_stage1", "ecm_fan_stage2",
-                    "ecm_egr_pump_pwm", "ecm_coolant_temp", "cluster_ambient_temp"
+                    "ecm_egr_pump_pwm", "ecm_coolant_temp", "ecm_ac_pressure", "ecm_ac_request", "cluster_ambient_temp"
                 ])
             case .expertise:
-                targetIDs.append(contentsOf: [
+                ids.append(contentsOf: [
                     "medianav_voltage", "medianav_gps_sats", "medianav_fm_signal"
                 ])
             case .dtc:
-                targetIDs.append(contentsOf: ["ecm_rpm", "ecm_batt_voltage"])
+                ids.append(contentsOf: ["ecm_rpm", "ecm_batt_voltage"])
             case .identity:
-                targetIDs.append(contentsOf: ["ecm_rpm", "ecm_batt_voltage"])
+                ids.append(contentsOf: ["ecm_rpm", "ecm_batt_voltage"])
             }
 
         case .charts:
-            targetIDs.append(contentsOf: selectedChartSensorIDs)
-            if !targetIDs.contains("ecm_atmo_press") {
-                targetIDs.append("ecm_atmo_press")
+            ids.append(contentsOf: selectedChartSensorIDs)
+            if !ids.contains("ecm_atmo_press") {
+                ids.append("ecm_atmo_press")
             }
 
         case .sensors:
             if watchedSensorID == nil {
-                targetIDs.append(contentsOf: ["ecm_rpm", "ecm_speed", "ecm_coolant_temp", "ecm_batt_voltage"])
+                ids.append(contentsOf: ["ecm_rpm", "ecm_speed", "ecm_coolant_temp", "ecm_oil_temp", "ecm_batt_voltage"])
             }
         }
 
-        // Bileklik akışı veya periyodik özet aktifken ön planda hangi sekme açık olursa olsun 3 hedef sıcaklığı taze tut
-        if (miBandBridge.isLiveStreamEnabled || miBandBridge.periodicSummaryMinutes > 0) && cycleIndex % 2 == 0 {
-            targetIDs.append(contentsOf: ["ecm_coolant_temp", "ecm_dpf_temp", "ecm_turbine_temp"])
-        }
-
-        // Arka plan kritik gözcüler (yalnızca ECM 7E0 — başka ECU'ya geçip hattı yavaşlatmaz)
-        if selectedTab != .cockpit && cycleIndex % 6 == 1 {
-            targetIDs.append(contentsOf: [
-                "ecm_comb_mode", "ecm_dpf_state", "ecm_dpf_temp", "ecm_dpf_soot", "ecm_coolant_temp", "ecm_turbine_temp"
-            ])
-        }
-
-        return SensorCatalog.pollGroups(for: targetIDs)
+        return ids
     }
 
     private func applyReadings(_ batch: [SensorReading]) {
@@ -719,8 +753,6 @@ final class TelemetryStore: ObservableObject {
             sendLocalDPFNotification()
         }
         wasRegenActive = regenNow
-
-        pushCurrentMiBandSnapshot(force: false)
     }
 
     private func sendLocalDPFNotification() {
