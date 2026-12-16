@@ -35,7 +35,12 @@ final class SimulatedELM327Transport: OBDTransport {
     func sendCommand(_ command: String, timeout: TimeInterval) async throws -> String {
         guard isConnected else { throw TransportError.notConnected }
         let rawCmd = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let cmd = rawCmd.hasSuffix(" 1") ? String(rawCmd.dropLast(2)) : rawCmd
+        let cmd: String
+        if let spaceIdx = rawCmd.firstIndex(of: " ") {
+            cmd = String(rawCmd[..<spaceIdx])
+        } else {
+            cmd = rawCmd
+        }
 
         // Gerçekçi kısa gecikme (demo hızlı ve akıcı olsun)
         try? await Task.sleep(nanoseconds: 8_000_000)
@@ -62,6 +67,38 @@ final class SimulatedELM327Transport: OBDTransport {
         }
         if cmd == "07" {
             return "4700\r>"
+        }
+
+        // UDS $22 Çoklu-DID birleştirilmiş istek simülasyonu (örn: 2220022003208E -> 62 2002 .. 2003 .. 208E ..)
+        if cmd.hasPrefix("22"), cmd.count > 6, (cmd.count - 2) % 4 == 0 {
+            let tail = cmd.dropFirst(2)
+            var combinedBytes: [UInt8] = []
+            var idx = tail.startIndex
+            var allFound = true
+            while idx < tail.endIndex {
+                let nextIdx = tail.index(idx, offsetBy: 4)
+                let did = String(tail[idx..<nextIdx])
+                let singlePID = "22\(did)"
+                guard let singleRaw = simulatedIdentityResponse(header: currentHeader, pid: singlePID)
+                        ?? buildUDSResponse(header: currentHeader, pid: singlePID),
+                      let singleBytes = try? ISOTPParser.extractResponseBytes(from: singleRaw),
+                      singleBytes.count >= 4,
+                      singleBytes[0] == 0x62 else {
+                    allFound = false
+                    break
+                }
+                combinedBytes.append(contentsOf: singleBytes.dropFirst(1)) // <DID_HI><DID_LO><DATA...>
+                idx = nextIdx
+            }
+            if allFound && !combinedBytes.isEmpty {
+                if 1 + combinedBytes.count <= 7 {
+                    let hex = combinedBytes.map { String(format: "%02X", $0) }.joined()
+                    return "62\(hex)\r>"
+                } else {
+                    return encodeMultiFrame(prefix: "62", payload: combinedBytes) + "\r>"
+                }
+            }
+            return "7F2231\r>"
         }
 
         if let identityResponse = simulatedIdentityResponse(header: currentHeader, pid: cmd) {

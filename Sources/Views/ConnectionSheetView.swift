@@ -16,6 +16,7 @@ struct ConnectionSheetView: View {
                     demoModeCard
                     preferencesCard
                     consoleCard
+                    developerSignatureCard
                 }
                 .padding(14)
             }
@@ -60,9 +61,60 @@ struct ConnectionSheetView: View {
                 }
             }
 
+            Divider().background(RSTheme.borderSubtle)
+
+            VStack(spacing: 5) {
+                statusKeyValueRow(
+                    title: "ELM Bağlantısı",
+                    value: store.isELMConnected ? "Bağlandı" : "Bağlı Değil",
+                    valueColor: store.isELMConnected ? RSTheme.okGreen : RSTheme.textMuted
+                )
+                statusKeyValueRow(
+                    title: "ECU Bağlantısı",
+                    value: store.isECUConnected ? "Bağlandı" : (store.isELMConnected ? "Bekleniyor..." : "Bağlı Değil"),
+                    valueColor: store.isECUConnected ? RSTheme.okGreen : (store.isELMConnected ? RSTheme.rsYellow : RSTheme.textMuted)
+                )
+
+                if store.connectionState.isConnected {
+                    statusKeyValueRow(
+                        title: "OBD2 Protokol",
+                        value: "ISO 15765-4 CAN (11 bit, 500 kbaud)",
+                        valueColor: RSTheme.textSecondary
+                    )
+                    if let summary = store.quickECMSummary {
+                        statusKeyValueRow(title: "ECU İsmi", value: summary.ecuName, valueColor: .white)
+                        if let vin = summary.vin, !vin.isEmpty {
+                            statusKeyValueRow(title: "VIN", value: vin, valueColor: RSTheme.rsYellow, monospaced: true)
+                        }
+                        if let cal = summary.calibrationID, !cal.isEmpty {
+                            statusKeyValueRow(title: "Kalibrasyon ID", value: cal, valueColor: RSTheme.accentBlue, monospaced: true)
+                        }
+                    }
+                }
+            }
+
             if store.connectionState.isConnected && store.pollCycleMs > 0 {
                 pollingMetricsRow
             }
+        }
+    }
+
+    private func statusKeyValueRow(
+        title: String,
+        value: String,
+        valueColor: Color,
+        monospaced: Bool = false
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(RSTheme.textMuted)
+            Spacer()
+            Text(value)
+                .font(monospaced ? .caption2.weight(.bold).monospaced() : .caption2.weight(.bold))
+                .foregroundColor(valueColor)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(1)
         }
     }
 
@@ -207,6 +259,18 @@ struct ConnectionSheetView: View {
                 }
                 .pickerStyle(.segmented)
             }
+
+            Toggle(isOn: $store.udsMultiDIDOptimizationEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("UDS $22 Çoklu-PID Hızlandırma")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                    Text("Car Scanner Pro seviye 4 modu: Aynı beyindeki 3 sensörü tek CAN çerçevesinde birleştirir, desteklenmezse otomatik tekli okumaya düşer.")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+            }
+            .tint(RSTheme.okGreen)
 
             Toggle(isOn: $store.keepScreenAwake) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -353,6 +417,31 @@ struct ConnectionSheetView: View {
                     .padding(8)
                     .background(RoundedRectangle(cornerRadius: 8).fill(RSTheme.bgPrimary))
                 }
+            }
+        }
+    }
+
+    private var developerSignatureCard: some View {
+        RSCard {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(RSTheme.rsYellow.opacity(0.16))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.title3)
+                        .foregroundColor(RSTheme.rsYellow)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Designed & Engineered by Tolga Şahin")
+                        .font(.footnote.weight(.heavy))
+                        .foregroundColor(RSTheme.rsYellow)
+                    Text("Clio IV Ph2 1.5 dCi (K9K 628 · EDC17C84) Özel UDS/ISO-TP Telemetri Sistemi")
+                        .font(.caption2)
+                        .foregroundColor(RSTheme.textSecondary)
+                }
+                Spacer(minLength: 0)
             }
         }
     }

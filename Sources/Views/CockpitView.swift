@@ -31,6 +31,7 @@ struct CockpitView: View {
                 boostAndFuelCard
                 thermalStripCard
                 dpfStatusCard
+                cockpitSignatureBadge
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -78,6 +79,17 @@ struct CockpitView: View {
                         .cornerRadius(10)
                 }
             }
+
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.caption2)
+                    .foregroundColor(RSTheme.rsYellow)
+                Text("Designed & Engineered by Tolga Şahin")
+                    .font(.caption2.weight(.bold))
+                    .foregroundColor(RSTheme.rsYellow.opacity(0.92))
+                Spacer()
+            }
+            .padding(.top, 2)
         }
     }
 
@@ -327,5 +339,22 @@ struct CockpitView: View {
                 )
             }
         }
+    }
+
+    private var cockpitSignatureBadge: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "checkmark.seal.fill")
+                .font(.caption2)
+                .foregroundColor(RSTheme.rsYellow)
+            Text("Designed & Engineered by Tolga Şahin")
+                .font(.caption2.weight(.heavy))
+                .foregroundColor(RSTheme.rsYellow.opacity(0.9))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Capsule().fill(RSTheme.bgCard))
+        .overlay(Capsule().strokeBorder(RSTheme.rsYellow.opacity(0.28), lineWidth: 1))
+        .padding(.top, 2)
+        .padding(.bottom, 4)
     }
 }

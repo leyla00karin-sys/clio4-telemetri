@@ -156,6 +156,22 @@ final class TelemetryStore: ObservableObject {
             UserDefaults.standard.set(autoRecordOnBLEConnect, forKey: Self.autoRecordDefaultsKey)
         }
     }
+
+    private static let multiDIDOptDefaultsKey = "clio4_uds_multidid_opt"
+    @Published var udsMultiDIDOptimizationEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: multiDIDOptDefaultsKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: multiDIDOptDefaultsKey)
+    }() {
+        didSet {
+            UserDefaults.standard.set(udsMultiDIDOptimizationEnabled, forKey: Self.multiDIDOptDefaultsKey)
+        }
+    }
+
+    @Published private(set) var isELMConnected: Bool = false
+    @Published private(set) var isECUConnected: Bool = false
+    @Published private(set) var quickECMSummary: QuickECMSummary?
     @Published private(set) var hasGeminiAPIKey: Bool = KeychainSecretStore.loadGeminiKey() != nil
 
     @Published var watchedSensorID: String?
@@ -265,25 +281,47 @@ final class TelemetryStore: ObservableObject {
         }
     }
 
-    private func performBLEConnect(to device: DiscoveredBLEDevice) async {
-        connectionState = .connecting(device.name)
-        do {
-            try await bleTransport.connect(to: device.id)
-            let newSession = ELM327Session(transport: bleTransport)
-            try await newSession.initializeAdapter()
-            self.session = newSession
-            self.connectionState = .connectedBLE(device.name)
-            updateIdleTimer()
-            startPollingLoop()
-            if autoRecordOnBLEConnect && !tripRecorder.isRecording {
-                tripRecorder.startRecording(isDemo: false)
-                startRecordingTimer()
+    private func performBLEConnect(to device: DiscoveredBLEDevice, maxAttempts: Int = 3) async {
+        var lastError: Error?
+        let attempts = max(1, maxAttempts)
+
+        for attempt in 1...attempts {
+            guard !Task.isCancelled else { return }
+            let statusLabel = attempt > 1 ? "\(device.name) (\(attempt)/\(attempts))" : device.name
+            connectionState = .connecting(statusLabel)
+
+            do {
+                try await bleTransport.connect(to: device.id)
+                let newSession = ELM327Session(transport: bleTransport)
+                try await newSession.initializeAdapter()
+                self.session = newSession
+                self.isELMConnected = true
+
+                let summary = await newSession.readQuickECMSummary()
+                self.quickECMSummary = summary
+                self.isECUConnected = summary.isECUConnected
+
+                self.connectionState = .connectedBLE(device.name)
+                updateIdleTimer()
+                startPollingLoop()
+                if autoRecordOnBLEConnect && !tripRecorder.isRecording {
+                    tripRecorder.startRecording(isDemo: false)
+                    startRecordingTimer()
+                }
+                return
+            } catch {
+                lastError = error
+                self.isELMConnected = false
+                self.isECUConnected = false
+                await bleTransport.disconnect()
+                if attempt < attempts && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                }
             }
-        } catch {
-            await bleTransport.disconnect()
-            self.connectionState = .error(error.localizedDescription)
-            updateIdleTimer()
         }
+
+        self.connectionState = .error(lastError?.localizedDescription ?? "Adaptör bağlantısı kurulamadı")
+        updateIdleTimer()
     }
 
     func startDemoMode(scenario: DemoScenario? = nil) {
@@ -299,6 +337,10 @@ final class TelemetryStore: ObservableObject {
             do {
                 try await newSession.initializeAdapter()
                 self.session = newSession
+                self.isELMConnected = true
+                let summary = await newSession.readQuickECMSummary()
+                self.quickECMSummary = summary
+                self.isECUConnected = summary.isECUConnected
                 self.connectionState = .connectedDemo(self.demoScenario)
                 updateIdleTimer()
                 startPollingLoop()
@@ -330,6 +372,9 @@ final class TelemetryStore: ObservableObject {
         await simTransport?.disconnect()
         simTransport = nil
         session = nil
+        isELMConnected = false
+        isECUConnected = false
+        quickECMSummary = nil
         connectionState = .disconnected
         pollCycleMs = 0
         pollRateHz = 0.0
@@ -353,6 +398,9 @@ final class TelemetryStore: ObservableObject {
                 }
             }
             session = nil
+            isELMConnected = false
+            isECUConnected = false
+            quickECMSummary = nil
             pollCycleMs = 0
             pollRateHz = 0.0
             skippedECUCount = 0
@@ -521,11 +569,26 @@ final class TelemetryStore: ObservableObject {
         "ecm_rail_press", "ecm_fuel_qty", "ecm_engine_load", "ecm_pedal_pos"
     ]
 
-    /// Kayıt aktifken sekmeden bağımsız kesintisiz sorgulanan orta çekirdek sürüş grubu (~2 sn)
+    /// Kayıt aktifken sekmeden bağımsız kesintisiz sorgulanan orta çekirdek sürüş grubu (3'lü dilimler halinde her 3 turda tam tur döner)
     static let coreMediumDrivingIDs: [String] = [
-        "ecm_coolant_temp", "ecm_oil_temp", "ecm_turbine_temp", "ecm_dpf_temp",
-        "ecm_dpf_soot", "ecm_dpf_diff_press", "ecm_dpf_state", "ecm_comb_mode", "ecm_oil_dilution"
+        "ecm_coolant_temp", "ecm_oil_temp", "ecm_turbine_temp",
+        "ecm_dpf_temp", "ecm_dpf_diff_press", "ecm_dpf_state",
+        "ecm_comb_mode", "ecm_dpf_soot", "ecm_oil_dilution"
     ]
+
+    /// Orta grubu çift turlara yığmak yerine her tura 3 sensör (1 adet 3'lü UDS paketi) olarak dengeli dağıtır
+    static func coreMediumSlice(for cycleIndex: Int) -> [String] {
+        let sliceCount = 3
+        let sliceIdx = ((cycleIndex % sliceCount) + sliceCount) % sliceCount
+        switch sliceIdx {
+        case 0:
+            return ["ecm_coolant_temp", "ecm_oil_temp", "ecm_turbine_temp"]
+        case 1:
+            return ["ecm_dpf_temp", "ecm_dpf_diff_press", "ecm_dpf_state"]
+        default:
+            return ["ecm_comb_mode", "ecm_dpf_soot", "ecm_oil_dilution"]
+        }
+    }
 
     private func startPollingLoop() {
         pollingTask?.cancel()
@@ -537,20 +600,26 @@ final class TelemetryStore: ObservableObject {
 
                 let cycleStart = Date()
                 let watched = self.watchedSensorID
+                let multiDID = self.udsMultiDIDOptimizationEnabled
                 let groups = self.groupsForCurrentCycle(cycleIndex: cycleIndex)
-                for group in groups {
-                    if Task.isCancelled { break }
-                    let isWatchedGroup = watched != nil && group.sensors.contains(where: { $0.id == watched })
-                    let result = await session.pollGroup(group, bypassCooldown: isWatchedGroup)
-                    if !result.isEmpty {
-                        self.applyReadings(result)
-                    }
+
+                let batch = await session.pollGroups(
+                    groups,
+                    multiDIDEnabled: multiDID,
+                    watchedSensorID: watched
+                )
+                if !batch.isEmpty {
+                    self.applyReadings(batch)
                 }
 
                 let elapsedSec = max(0.001, Date().timeIntervalSince(cycleStart))
                 self.pollCycleMs = Int((elapsedSec * 1000.0).rounded())
                 self.pollRateHz = 1.0 / elapsedSec
                 self.skippedECUCount = await session.activeCooldownECUCount()
+                let commOK = await session.ecuCommunicationEstablished()
+                if self.isECUConnected != commOK {
+                    self.isECUConnected = commOK
+                }
 
                 if cycleIndex % 4 == 0 {
                     self.obdLogs = await session.recentLogs()
@@ -571,25 +640,18 @@ final class TelemetryStore: ObservableObject {
         }
 
         if tripRecorder.isRecording {
-            // Kayıt aktifken sekme ne olursa olsun çekirdek sürüş sensörleri kesintisiz sorgulanır
+            // Kayıt aktifken sekme ne olursa olsun çekirdek hızlı grup her tur, orta grup ise 3'lü dengeli dilimlerle kesintisiz okunur
             targetIDs.append(contentsOf: Self.coreFastDrivingIDs)
-            if cycleIndex % 2 == 0 {
-                targetIDs.append(contentsOf: Self.coreMediumDrivingIDs)
-            }
+            targetIDs.append(contentsOf: Self.coreMediumSlice(for: cycleIndex))
 
             if selectedTab == .cockpit {
-                if cycleIndex % 2 == 0 {
-                    targetIDs.append(contentsOf: ["ecm_intake_temp", "ecm_slope_pct"])
-                }
-                if cycleIndex % 25 == 0 {
-                    targetIDs.append(contentsOf: ["ecm_atmo_press", "cluster_fuel_l2", "cluster_ambient_temp"])
-                }
+                appendCockpitAuxIDs(&targetIDs, cycleIndex: cycleIndex)
             } else {
-                // Aktif sekmeye özel ek sensörleri BLE hattını boğmadan araya serpiştir (düşük öncelikli dilimleme)
+                // Aktif sekmeye özel ek sensörleri BLE hattını boğmadan araya serpiştir (3'lü dilimleme)
                 let alreadyQueued = Set(targetIDs)
                 let extraIDs = tabSpecificSensorIDs(cycleIndex: cycleIndex).filter { !alreadyQueued.contains($0) }
                 if !extraIDs.isEmpty {
-                    let sliceLimit = min(4, extraIDs.count)
+                    let sliceLimit = min(3, extraIDs.count)
                     let start = extraTabInterleaveCursor % extraIDs.count
                     for offset in 0..<sliceLimit {
                         targetIDs.append(extraIDs[(start + offset) % extraIDs.count])
@@ -612,21 +674,27 @@ final class TelemetryStore: ObservableObject {
         return SensorCatalog.pollGroups(for: targetIDs)
     }
 
+    private func appendCockpitAuxIDs(_ ids: inout [String], cycleIndex: Int) {
+        if cycleIndex % 4 == 1 {
+            ids.append("ecm_intake_temp")
+        } else if cycleIndex % 4 == 3 {
+            ids.append("ecm_slope_pct")
+        }
+        // Atmosfer basıncı + Cluster (743) depo yakıtı & dış sıcaklık her 25 döngüde bir
+        if cycleIndex % 25 == 0 {
+            ids.append(contentsOf: ["ecm_atmo_press", "cluster_fuel_l2", "cluster_ambient_temp"])
+        }
+    }
+
     private func tabSpecificSensorIDs(cycleIndex: Int) -> [String] {
         var ids: [String] = []
 
         switch selectedTab {
         case .cockpit:
-            // Kokpit hızlı döngü: SADECE ECM (7E0) — normal sürüşte SIFIR CAN header değişimi!
+            // Kokpit dengeli hızlı döngü: Her tur 9 hızlı + 3 orta PID (= 4 adet 3'lü UDS paketi, sabit ms!)
             ids.append(contentsOf: Self.coreFastDrivingIDs)
-            if cycleIndex % 2 == 0 {
-                ids.append(contentsOf: Self.coreMediumDrivingIDs)
-                ids.append(contentsOf: ["ecm_intake_temp", "ecm_slope_pct"])
-            }
-            // Atmosfer basıncı + Cluster (743) depo yakıtı & dış sıcaklık her 25 döngüde bir
-            if cycleIndex % 25 == 0 {
-                ids.append(contentsOf: ["ecm_atmo_press", "cluster_fuel_l2", "cluster_ambient_temp"])
-            }
+            ids.append(contentsOf: Self.coreMediumSlice(for: cycleIndex))
+            appendCockpitAuxIDs(&ids, cycleIndex: cycleIndex)
 
         case .analysis:
             switch analysisSection {

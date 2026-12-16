@@ -15,12 +15,24 @@ actor ELM327Session {
     private var ecuCooldownUntil: [ECUModule: Date] = [:]
 
     private let groupFailureThreshold = 2
+    private let ecmTransientFailureThreshold = 10
     private let ecuFailureThreshold = 3
     private let cooldownDuration: TimeInterval = 60.0
+    private let noDataReconnectThreshold = 40
 
-    // Car Scanner Pro tarzı tek-çerçeve hız optimizasyonu ("22XXXX 1"): ELM327 1. CAN karesinde hemen döner
+    // Car Scanner Pro tarzı hız optimizasyonları:
+    // 1) Beklenen CAN çerçeve sayısı ipucu ("22XXXX 1" ve çoklu çerçevede "22XXXXYYYYZZZZ 2")
+    // 2) Kendi kendine öğrenen UDS $22 Çoklu-DID paketleme (7-byte tek CAN çerçevesinde en fazla 3 DID)
     private var useSingleFrameCountHint: Bool = true
+    private var useMultiFrameCountHint: Bool = true
     private var discoveredMultiFramePIDs: Set<String> = []
+    private var learnedDIDLengths: [String: Int] = [:]
+    private var failedMultiDIDBatches: Set<String> = []
+    private var multiDIDFailureCountByECU: [ECUModule: Int] = [:]
+    private var multiDIDDisabledECUs: Set<ECUModule> = []
+    private var consecutiveNoDataCount: Int = 0
+    private(set) var hasECUCommunication: Bool = false
+
     private static let multiFramePIDs: Set<String> = [
         "22255A", "2134", "222037", "2174", "22A002", "222901"
     ]
@@ -83,6 +95,10 @@ actor ELM327Session {
         return allowedServices.contains(servicePrefix)
     }
 
+    func ecuCommunicationEstablished() -> Bool {
+        hasECUCommunication
+    }
+
     func initializeAdapter() async throws {
         await acquireGate()
         defer { releaseGate() }
@@ -90,19 +106,30 @@ actor ELM327Session {
         activeECU = nil
         activeFlowControlKey = nil
         useSingleFrameCountHint = true
+        useMultiFrameCountHint = true
         discoveredMultiFramePIDs.removeAll()
+        learnedDIDLengths.removeAll()
+        failedMultiDIDBatches.removeAll()
+        multiDIDFailureCountByECU.removeAll()
+        multiDIDDisabledECUs.removeAll()
+        consecutiveNoDataCount = 0
+        hasECUCommunication = false
         resetBackoff()
 
+        // PyREN + Car Scanner Pro CAN 500 kbps (ISO 15765-4) optimize başlangıç dizisi
+        // ATFCSD300000 ve ATAL tek sefer gönderilir; ECU geçişlerinde gereksiz ATFCSM0/1 trafiği yapılmaz.
         let initCommands: [(String, TimeInterval)] = [
             ("ATZ", 2.5),
             ("ATE0", 1.2),
             ("ATL0", 1.2),
             ("ATS0", 1.2),
             ("ATH0", 1.2),
+            ("ATAL", 1.2),
             ("ATSP6", 1.2),
             ("ATAT1", 1.2),
-            ("ATST19", 1.2),
-            ("ATCAF1", 1.2)
+            ("ATST32", 1.2),
+            ("ATCAF1", 1.2),
+            ("ATFCSD300000", 1.2)
         ]
 
         for (cmd, timeout) in initCommands {
@@ -110,78 +137,274 @@ actor ELM327Session {
         }
     }
 
-    func pollGroup(_ group: SensorPollGroup, bypassCooldown: Bool = false) async -> [SensorReading] {
+    /// Kuyruktaki grupları tek bir kilit altında, mümkün olduğunda 3'lü UDS $22 Çoklu-DID paketleriyle okur.
+    /// Kendi kendine öğrenme (Self-Learning): İlk okumada her DID'in byte uzunluğu öğrenilir, sonraki turlarda paketlenir.
+    /// Başarısız olursa otomatik tekli okumaya geri düşer (Auto-Fallback — sıfır veri kaybı).
+    func pollGroups(
+        _ groups: [SensorPollGroup],
+        multiDIDEnabled: Bool = true,
+        watchedSensorID: String? = nil
+    ) async -> [SensorReading] {
         await acquireGate()
         defer { releaseGate() }
 
+        var allReadings: [SensorReading] = []
+        var index = 0
+
+        while index < groups.count {
+            if Task.isCancelled { break }
+            let group = groups[index]
+            let isWatched = watchedSensorID != nil && group.sensors.contains(where: { $0.id == watchedSensorID })
+
+            if !isWatched && isGroupCurrentlyInCooldownLocked(group) {
+                index += 1
+                continue
+            }
+
+            if multiDIDEnabled,
+               !isWatched,
+               !multiDIDDisabledECUs.contains(group.ecu),
+               let firstLen = learnedLengthForBatchableGroup(group) {
+                var batch: [(group: SensorPollGroup, did: String, length: Int)] = [
+                    (group, String(group.modeAndPID.uppercased().dropFirst(2)), firstLen)
+                ]
+                var totalRespBytes = 1 + 2 + firstLen
+                var lookahead = index + 1
+
+                // Standart ELM327 ATCAF1 TX sınırı = 7 byte (22 + en fazla 3x 2-byte DID = 7 byte)
+                while batch.count < 3 && lookahead < groups.count {
+                    let nextGroup = groups[lookahead]
+                    if nextGroup.ecu != group.ecu { break }
+                    let nextWatched = watchedSensorID != nil && nextGroup.sensors.contains(where: { $0.id == watchedSensorID })
+                    if nextWatched || isGroupCurrentlyInCooldownLocked(nextGroup) { break }
+                    guard let nextLen = learnedLengthForBatchableGroup(nextGroup) else { break }
+                    let nextDID = String(nextGroup.modeAndPID.uppercased().dropFirst(2))
+                    if batch.contains(where: { $0.did == nextDID }) { break }
+                    if totalRespBytes + 2 + nextLen > 20 { break }
+                    batch.append((nextGroup, nextDID, nextLen))
+                    totalRespBytes += 2 + nextLen
+                    lookahead += 1
+                }
+
+                let batchKey = "\(group.ecu.rawValue):" + batch.map(\.did).joined(separator: "+")
+                if batch.count >= 2 && !failedMultiDIDBatches.contains(batchKey) {
+                    if let batchedReadings = await pollMultiDIDBatchLocked(batch, ecu: group.ecu, totalRespBytes: totalRespBytes, batchKey: batchKey) {
+                        allReadings.append(contentsOf: batchedReadings)
+                        index = lookahead
+                        continue
+                    }
+                    // Otomatik Geri Dönüş (Auto-Fallback): Aynı turda tek tek oku ki veri boşluğu oluşmasın
+                    for item in batch {
+                        if Task.isCancelled { break }
+                        let single = await pollSingleGroupLocked(item.group, bypassCooldown: false)
+                        allReadings.append(contentsOf: single)
+                    }
+                    index = lookahead
+                    continue
+                }
+            }
+
+            let single = await pollSingleGroupLocked(group, bypassCooldown: isWatched)
+            allReadings.append(contentsOf: single)
+            index += 1
+        }
+
+        return allReadings
+    }
+
+    func pollGroup(_ group: SensorPollGroup, bypassCooldown: Bool = false) async -> [SensorReading] {
+        await acquireGate()
+        defer { releaseGate() }
+        return await pollSingleGroupLocked(group, bypassCooldown: bypassCooldown)
+    }
+
+    private func isGroupCurrentlyInCooldownLocked(_ group: SensorPollGroup) -> Bool {
         let now = Date()
-        if !bypassCooldown {
-            if let ecuUntil = ecuCooldownUntil[group.ecu] {
-                if ecuUntil > now {
-                    return []
-                }
-                ecuCooldownUntil.removeValue(forKey: group.ecu)
+        if let ecuUntil = ecuCooldownUntil[group.ecu] {
+            if ecuUntil > now { return true }
+            ecuCooldownUntil.removeValue(forKey: group.ecu)
+        }
+        if let groupUntil = groupCooldownUntil[group.key] {
+            if groupUntil > now { return true }
+            groupCooldownUntil.removeValue(forKey: group.key)
+        }
+        return false
+    }
+
+    private func learnedLengthForBatchableGroup(_ group: SensorPollGroup) -> Int? {
+        let pid = group.modeAndPID.uppercased()
+        guard pid.count == 6, pid.hasPrefix("22") else { return nil }
+        let knownMulti = group.requiresFlowControl
+            || Self.multiFramePIDs.contains(pid)
+            || discoveredMultiFramePIDs.contains(pid)
+        guard !knownMulti else { return nil }
+        let did = String(pid.dropFirst(2))
+        return learnedDIDLengths["\(group.ecu.rawValue):\(did)"]
+    }
+
+    private func pollMultiDIDBatchLocked(
+        _ batch: [(group: SensorPollGroup, did: String, length: Int)],
+        ecu: ECUModule,
+        totalRespBytes: Int,
+        batchKey: String
+    ) async -> [SensorReading]? {
+        do {
+            try await configureTargetLocked(ecu: ecu, requiresFlowControl: true)
+            let baseCmd = "22" + batch.map(\.did).joined()
+            let expectedFrames = ISOTPParser.expectedISOTPFrameCount(totalResponseBytes: totalRespBytes)
+            let canHintFrames = useMultiFrameCountHint && expectedFrames >= 1 && expectedFrames <= 9
+            let cmdToSend = canHintFrames ? "\(baseCmd) \(expectedFrames)" : baseCmd
+
+            let raw = try await sendGuardedLocked(cmdToSend, timeout: 1.5)
+            let spec = batch.map { (did: $0.did, length: $0.length) }
+
+            let payloadsByDID: [String: [UInt8]]
+            do {
+                payloadsByDID = try ISOTPParser.extractMultiDIDPayloads(didsWithLengths: spec, from: raw)
+            } catch ISOTPError.busBusyOrError(let msg) where canHintFrames && msg == "?" {
+                useMultiFrameCountHint = false
+                let retryRaw = try await sendGuardedLocked(baseCmd, timeout: 1.6)
+                payloadsByDID = try ISOTPParser.extractMultiDIDPayloads(didsWithLengths: spec, from: retryRaw)
+            } catch ISOTPError.malformedFrame where canHintFrames {
+                useMultiFrameCountHint = false
+                let retryRaw = try await sendGuardedLocked(baseCmd, timeout: 1.6)
+                payloadsByDID = try ISOTPParser.extractMultiDIDPayloads(didsWithLengths: spec, from: retryRaw)
             }
-            if let groupUntil = groupCooldownUntil[group.key] {
-                if groupUntil > now {
-                    return []
+
+            noteValidBusReplyLocked()
+            let now = Date()
+            var batchReadings: [SensorReading] = []
+            for item in batch {
+                guard let payload = payloadsByDID[item.did] else {
+                    markMultiDIDBatchFailedLocked(batchKey: batchKey, ecu: ecu)
+                    return nil
                 }
-                groupCooldownUntil.removeValue(forKey: group.key)
+                let evalResult = evaluateGroup(item.group, payload: payload, timestamp: now)
+                if evalResult.readings.isEmpty {
+                    markMultiDIDBatchFailedLocked(batchKey: batchKey, ecu: ecu)
+                    return nil
+                }
+                recordSuccess(for: item.group)
+                batchReadings.append(contentsOf: evalResult.readings)
             }
+            multiDIDFailureCountByECU[ecu] = 0
+            return batchReadings
+        } catch {
+            markMultiDIDBatchFailedLocked(batchKey: batchKey, ecu: ecu)
+            return nil
+        }
+    }
+
+    private func markMultiDIDBatchFailedLocked(batchKey: String, ecu: ECUModule) {
+        failedMultiDIDBatches.insert(batchKey)
+        let count = (multiDIDFailureCountByECU[ecu] ?? 0) + 1
+        multiDIDFailureCountByECU[ecu] = count
+        if count >= 2 {
+            multiDIDDisabledECUs.insert(ecu)
+            appendLog(direction: "INFO", message: "\(ecu.shortName) çoklu-DID desteklemedi, tekli okumaya geçildi")
+        }
+    }
+
+    private func pollSingleGroupLocked(_ group: SensorPollGroup, bypassCooldown: Bool) async -> [SensorReading] {
+        if !bypassCooldown && isGroupCurrentlyInCooldownLocked(group) {
+            return []
         }
 
         do {
+            let pidUpper = group.modeAndPID.uppercased()
             let knownMultiFrame = group.requiresFlowControl
-                || Self.multiFramePIDs.contains(group.modeAndPID)
-                || discoveredMultiFramePIDs.contains(group.modeAndPID)
+                || Self.multiFramePIDs.contains(pidUpper)
+                || discoveredMultiFramePIDs.contains(pidUpper)
             try await configureTargetLocked(ecu: group.ecu, requiresFlowControl: knownMultiFrame)
-            let timeout: TimeInterval = knownMultiFrame ? 2.0 : 1.0
+            let timeout: TimeInterval = knownMultiFrame ? 1.8 : 1.0
             let canUseHint = useSingleFrameCountHint && !knownMultiFrame
-            let commandToSend = canUseHint ? "\(group.modeAndPID) 1" : group.modeAndPID
+            let commandToSend = canUseHint ? "\(pidUpper) 1" : pidUpper
 
             let raw: String
             do {
                 raw = try await sendGuardedLocked(commandToSend, timeout: timeout)
             } catch {
-                recordFailure(for: group)
+                await handleBusNoDataOrTimeoutLocked()
+                recordFailure(for: group, isPermanentRejection: false)
                 return []
             }
 
             var payload: [UInt8]
             do {
-                payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: raw)
+                payload = try ISOTPParser.extractPayload(forPID: pidUpper, from: raw)
             } catch ISOTPError.busBusyOrError(let msg) where canUseHint && msg == "?" {
                 useSingleFrameCountHint = false
-                let fallbackRaw = try await sendGuardedLocked(group.modeAndPID, timeout: timeout)
-                payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: fallbackRaw)
+                let fallbackRaw = try await sendGuardedLocked(pidUpper, timeout: timeout)
+                payload = try ISOTPParser.extractPayload(forPID: pidUpper, from: fallbackRaw)
             } catch ISOTPError.malformedFrame where canUseHint {
                 useSingleFrameCountHint = false
-                let fallbackRaw = try await sendGuardedLocked(group.modeAndPID, timeout: timeout)
-                payload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: fallbackRaw)
+                let fallbackRaw = try await sendGuardedLocked(pidUpper, timeout: timeout)
+                payload = try ISOTPParser.extractPayload(forPID: pidUpper, from: fallbackRaw)
+            } catch ISOTPError.noData {
+                await handleBusNoDataOrTimeoutLocked()
+                recordFailure(for: group, isPermanentRejection: false)
+                return []
+            } catch ISOTPError.negativeResponse(_, let nrc) {
+                noteValidBusReplyLocked()
+                // NRC 0x31 (RequestOutOfRange) / 0x12: bu kalibrasyonda desteklenmeyen PID -> hızlı soğuma
+                recordFailure(for: group, isPermanentRejection: nrc == 0x31 || nrc == 0x12)
+                return []
             }
 
+            noteValidBusReplyLocked()
             var evalResult = evaluateGroup(group, payload: payload, timestamp: Date())
 
             // Eğer " 1" kısaltması çoklu çerçeveli bir PID'i kestiği için outOfBoundsByte oluştuysa
-            // Flow Control ile tam yanıtı yeniden iste ve bu PID'i çoklu çerçeve olarak işaretle
+            // tam yanıtı yeniden iste ve bu PID'i çoklu çerçeve olarak işaretle
             if evalResult.hadOutOfBounds && canUseHint {
-                discoveredMultiFramePIDs.insert(group.modeAndPID)
+                discoveredMultiFramePIDs.insert(pidUpper)
                 try await configureTargetLocked(ecu: group.ecu, requiresFlowControl: true)
-                let fullRaw = try await sendGuardedLocked(group.modeAndPID, timeout: 2.0)
-                let fullPayload = try ISOTPParser.extractPayload(forPID: group.modeAndPID, from: fullRaw)
+                let fullRaw = try await sendGuardedLocked(pidUpper, timeout: 1.8)
+                let fullPayload = try ISOTPParser.extractPayload(forPID: pidUpper, from: fullRaw)
                 payload = fullPayload
                 evalResult = evaluateGroup(group, payload: payload, timestamp: Date())
             }
 
             if evalResult.readings.isEmpty {
-                recordFailure(for: group)
+                recordFailure(for: group, isPermanentRejection: false)
             } else {
                 recordSuccess(for: group)
+                // Self-Learning: tek çerçeveli UDS $22 DID payload uzunluğunu kaydet (1..4 byte)
+                if pidUpper.count == 6,
+                   pidUpper.hasPrefix("22"),
+                   !discoveredMultiFramePIDs.contains(pidUpper),
+                   !Self.multiFramePIDs.contains(pidUpper),
+                   !group.requiresFlowControl,
+                   (1...4).contains(payload.count) {
+                    let did = String(pidUpper.dropFirst(2))
+                    learnedDIDLengths["\(group.ecu.rawValue):\(did)"] = payload.count
+                }
             }
             return evalResult.readings
         } catch {
-            recordFailure(for: group)
+            recordFailure(for: group, isPermanentRejection: false)
             return []
+        }
+    }
+
+    private func noteValidBusReplyLocked() {
+        consecutiveNoDataCount = 0
+        hasECUCommunication = true
+    }
+
+    /// Car Scanner Pro "NO DATA yanıtları eşiği = 40": ardışık 40 yanıtsızlıkta başlık/oturum durumunu tazeler
+    private func handleBusNoDataOrTimeoutLocked() async {
+        consecutiveNoDataCount += 1
+        if consecutiveNoDataCount >= noDataReconnectThreshold {
+            consecutiveNoDataCount = 0
+            hasECUCommunication = false
+            activeECU = nil
+            activeFlowControlKey = nil
+            appendLog(direction: "INFO", message: "40 NO DATA eşiği aşıldı, ELM327 CAN oturumu tazeleniyor")
+            _ = try? await sendGuardedLocked("ATSP6", timeout: 1.0)
+            _ = try? await sendGuardedLocked("ATAT1", timeout: 1.0)
+            _ = try? await sendGuardedLocked("ATCAF1", timeout: 1.0)
+            _ = try? await sendGuardedLocked("ATFCSD300000", timeout: 1.0)
         }
     }
 
@@ -221,9 +444,18 @@ actor ELM327Session {
         ecuCooldownUntil.removeValue(forKey: group.ecu)
     }
 
-    private func recordFailure(for group: SensorPollGroup) {
+    private func recordFailure(for group: SensorPollGroup, isPermanentRejection: Bool) {
+        // Car Scanner Pro "Kısmi Veri Okuma Hataları -> Göz ardı et":
+        // ECM (7E0) üzerinde geçici NO DATA / kısmi okuma hatalarında sensörü hemen 60s susturma!
+        let threshold: Int
+        if group.ecu == .ecm && !isPermanentRejection {
+            threshold = ecmTransientFailureThreshold
+        } else {
+            threshold = groupFailureThreshold
+        }
+
         let gCount = (groupFailureCount[group.key] ?? 0) + 1
-        if gCount >= groupFailureThreshold {
+        if gCount >= threshold {
             groupCooldownUntil[group.key] = Date().addingTimeInterval(cooldownDuration)
             groupFailureCount[group.key] = 0
             appendLog(direction: "SKIP", message: "\(group.ecu.shortName) \(group.modeAndPID) 60s beklemede")
@@ -301,9 +533,6 @@ actor ELM327Session {
             )
         }
 
-        // Flow control'ü temizle
-        activeFlowControlKey = nil
-        _ = try? await sendGuardedLocked("ATFCSM0", timeout: 1.0)
         return reports
     }
 
@@ -341,22 +570,21 @@ actor ELM327Session {
     }
 
     private func configureTargetLocked(ecu: ECUModule, requiresFlowControl: Bool) async throws {
+        // PyREN / Car Scanner AT optimizasyonu:
+        // ECU değiştiğinde ATSH + ATCRA + ATFCSH bir kez ayarlanır, ATFCSM1 açık tutulur (tur içi ATFCSM0/1 trafiği sıfır).
         if activeECU != ecu {
             _ = try await sendGuardedLocked("ATSH\(ecu.txHeader)", timeout: 1.0)
             _ = try await sendGuardedLocked("ATCRA\(ecu.rxHeader)", timeout: 1.0)
+            _ = try await sendGuardedLocked("ATFCSH\(ecu.txHeader)", timeout: 1.0)
             activeECU = ecu
-        }
-
-        let desiredFC = requiresFlowControl ? ecu.txHeader : "OFF"
-        if activeFlowControlKey != desiredFC {
-            if requiresFlowControl {
-                _ = try await sendGuardedLocked("ATFCSH\(ecu.txHeader)", timeout: 1.0)
-                _ = try await sendGuardedLocked("ATFCSD300000", timeout: 1.0)
+            if activeFlowControlKey != "ON" {
                 _ = try await sendGuardedLocked("ATFCSM1", timeout: 1.0)
-            } else {
-                _ = try await sendGuardedLocked("ATFCSM0", timeout: 1.0)
+                activeFlowControlKey = "ON"
             }
-            activeFlowControlKey = desiredFC
+        } else if requiresFlowControl && activeFlowControlKey != "ON" {
+            _ = try await sendGuardedLocked("ATFCSH\(ecu.txHeader)", timeout: 1.0)
+            _ = try await sendGuardedLocked("ATFCSM1", timeout: 1.0)
+            activeFlowControlKey = "ON"
         }
     }
 

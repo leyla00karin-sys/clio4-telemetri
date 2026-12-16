@@ -540,21 +540,24 @@ final class ClioTelemetryTests: XCTestCase {
             store.vehicleSection = vSec
 
             var seenExtra = false
-            for cycle in 0..<4 {
+            var seenMediumUnion = Set<String>()
+            for cycle in 0..<3 {
                 let ids = Set(store.groupsForCurrentCycle(cycleIndex: cycle).flatMap { $0.sensors.map(\.id) })
                 for fastID in TelemetryStore.coreFastDrivingIDs {
                     XCTAssertTrue(ids.contains(fastID), "Missing fast core \(fastID) on \(tab) cycle \(cycle)")
                 }
-                if cycle % 2 == 0 {
-                    for medID in TelemetryStore.coreMediumDrivingIDs {
-                        XCTAssertTrue(ids.contains(medID), "Missing medium core \(medID) on \(tab) cycle \(cycle)")
-                    }
-                    XCTAssertTrue(ids.contains("ecm_oil_temp"), "Missing ecm_oil_temp on \(tab) cycle \(cycle)")
+                for sliceID in TelemetryStore.coreMediumSlice(for: cycle) {
+                    XCTAssertTrue(ids.contains(sliceID), "Missing balanced medium slice \(sliceID) on \(tab) cycle \(cycle)")
+                    seenMediumUnion.insert(sliceID)
                 }
                 if ids.contains(where: { $0.hasPrefix(expectedExtraPrefix) }) {
                     seenExtra = true
                 }
             }
+            for medID in TelemetryStore.coreMediumDrivingIDs {
+                XCTAssertTrue(seenMediumUnion.contains(medID), "Missing medium core \(medID) across 3-cycle rotation on \(tab)")
+            }
+            XCTAssertTrue(seenMediumUnion.contains("ecm_oil_temp"), "Missing ecm_oil_temp on \(tab)")
             XCTAssertTrue(seenExtra, "Expected interleaved \(expectedExtraPrefix)* sensors on \(tab)")
         }
     }
@@ -719,5 +722,51 @@ final class ClioTelemetryTests: XCTestCase {
         let (readings, record) = await (pollResult, identityResult)
         XCTAssertEqual(readings.count, 1)
         XCTAssertEqual(record.status, .responded)
+    }
+
+    func testUDSMultiDIDSelfLearningBatchingAndQuickECMSummary() async throws {
+        // 1. ISO-TP beklenen CAN çerçeve sayısı hesabı
+        XCTAssertEqual(ISOTPParser.expectedISOTPFrameCount(totalResponseBytes: 5), 1)
+        XCTAssertEqual(ISOTPParser.expectedISOTPFrameCount(totalResponseBytes: 7), 1)
+        XCTAssertEqual(ISOTPParser.expectedISOTPFrameCount(totalResponseBytes: 12), 2)
+        XCTAssertEqual(ISOTPParser.expectedISOTPFrameCount(totalResponseBytes: 13), 2)
+        XCTAssertEqual(ISOTPParser.expectedISOTPFrameCount(totalResponseBytes: 14), 3)
+        XCTAssertEqual(ISOTPParser.expectedISOTPFrameCount(totalResponseBytes: 20), 3)
+
+        // 2. Birleşik 3-DID UDS yanıtı (62 2002 0C80 2003 1388 208E 07 -> 12 byte) çözümü
+        let multiRaw = "00C\n0:6220020C8020\n1:031388208E07"
+        let extracted = try ISOTPParser.extractMultiDIDPayloads(
+            didsWithLengths: [("2002", 2), ("2003", 2), ("208E", 1)],
+            from: multiRaw
+        )
+        XCTAssertEqual(extracted["2002"], [0x0C, 0x80])
+        XCTAssertEqual(extracted["2003"], [0x13, 0x88])
+        XCTAssertEqual(extracted["208E"], [0x07])
+
+        // 3. ELM327Session kendi kendine öğrenme (Tur 0 tekli -> Tur 1 3'lü UDS paketleme) + QuickECMSummary
+        let sim = SimulatedELM327Transport()
+        let session = ELM327Session(transport: sim)
+        try await session.initializeAdapter()
+
+        let quick = await session.readQuickECMSummary()
+        XCTAssertTrue(quick.isECUConnected)
+        XCTAssertNotNil(quick.vin)
+        XCTAssertNotNil(quick.calibrationID)
+
+        let fastGroups = SensorCatalog.pollGroups(for: TelemetryStore.coreFastDrivingIDs)
+        XCTAssertEqual(fastGroups.count, 9)
+
+        // Tur 0: DID uzunluklarını öğrenir (tekli sorgu)
+        let learnReadings = await session.pollGroups(fastGroups, multiDIDEnabled: true)
+        XCTAssertEqual(learnReadings.count, 9)
+
+        await session.clearLogs()
+        // Tur 1: 9 hızlı DID'i 3 adet 3'lü UDS $22 komutuyla okur (9 BLE komutu -> 3 BLE komutu!)
+        let batchedReadings = await session.pollGroups(fastGroups, multiDIDEnabled: true)
+        XCTAssertEqual(batchedReadings.count, 9)
+
+        let txLogs = await session.recentLogs().filter { $0.direction == "TX" }
+        XCTAssertEqual(txLogs.count, 3, "Expected 9 fast DIDs to be batched into 3 UDS Multi-DID commands, got: \(txLogs.map(\.message))")
+        XCTAssertTrue(txLogs.allSatisfy { $0.message.hasPrefix("22") && $0.message.contains(" 2") })
     }
 }

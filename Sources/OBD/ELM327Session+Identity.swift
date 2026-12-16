@@ -1,6 +1,55 @@
 import Foundation
 
+struct QuickECMSummary: Equatable {
+    let vin: String?
+    let calibrationID: String?
+    let ecuName: String
+    let isECUConnected: Bool
+}
+
 extension ELM327Session {
+    /// Bağlantı kurulduktan hemen sonra (Car Scanner Pro gibi) ECM'den hafifçe VIN ve Kalibrasyon ID okur.
+    func readQuickECMSummary() async -> QuickECMSummary {
+        do {
+            try await configureTarget(ecu: .ecm, requiresFlowControl: true)
+        } catch {
+            return QuickECMSummary(vin: nil, calibrationID: nil, ecuName: "ECM - EDC17C84", isECUConnected: false)
+        }
+
+        var responded = false
+        var vinText: String?
+        var calText: String?
+
+        if let rawVIN = try? await sendGuarded(IdentityDID.vin.rawValue, timeout: 1.5),
+           let payload = try? ISOTPParser.extractPayload(forPID: IdentityDID.vin.rawValue, from: rawVIN) {
+            responded = true
+            vinText = ECUIdentityDecoder.decodePayload(payload, for: .vin)
+        }
+
+        for calDID in [IdentityDID.calibrationNumber, IdentityDID.softwareNumber] where calText == nil {
+            if let rawCal = try? await sendGuarded(calDID.rawValue, timeout: 1.5),
+               let payload = try? ISOTPParser.extractPayload(forPID: calDID.rawValue, from: rawCal) {
+                responded = true
+                calText = ECUIdentityDecoder.decodePayload(payload, for: calDID)
+            }
+        }
+
+        if !responded {
+            // Yedek canlı iletişim doğrulaması (222002 RPM)
+            if let rawRPM = try? await sendGuarded("222002 1", timeout: 1.0),
+               (try? ISOTPParser.extractPayload(forPID: "222002", from: rawRPM)) != nil {
+                responded = true
+            }
+        }
+
+        return QuickECMSummary(
+            vin: vinText,
+            calibrationID: calText,
+            ecuName: "ECM-EngineControl (EDC17C84)",
+            isECUConnected: responded
+        )
+    }
+
     /// Tüm 11 Clio IV Ph2 ECU modülünden salt-okunur UDS 22F1xx kimlik & yazılım bilgilerini
     /// ve EDC17C84 (ECM) için doğrulanmış enjektör IMA kodlarını (22FDC5/22FD0E/22FD0F/22FD10) okur.
     func scanAllECUIdentities(
@@ -17,9 +66,6 @@ extension ELM327Session {
             records.append(record)
         }
 
-        // Flow control'ü temizle
-        activeFlowControlKey = nil
-        _ = try? await sendGuarded("ATFCSM0", timeout: 1.0)
         return records
     }
 
@@ -105,11 +151,6 @@ extension ELM327Session {
                     continue
                 }
             }
-        }
-
-        if resetFlowControlAfter {
-            activeFlowControlKey = nil
-            _ = try? await sendGuarded("ATFCSM0", timeout: 1.0)
         }
 
         let status: ECUIdentityReadStatus

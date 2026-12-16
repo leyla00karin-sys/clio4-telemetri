@@ -163,6 +163,52 @@ enum ISOTPParser {
         return Array(bytes.dropFirst(expectedHeader.count))
     }
 
+    /// Toplam UDS yanıt byte uzunluğuna göre beklenen ISO-TP CAN çerçeve sayısını hesaplar
+    /// (Single Frame <= 7 byte -> 1 kare; First Frame 6 byte + her Consecutive Frame 7 byte)
+    static func expectedISOTPFrameCount(totalResponseBytes: Int) -> Int {
+        guard totalResponseBytes > 7 else { return 1 }
+        return 1 + (totalResponseBytes / 7)
+    }
+
+    /// Birleştirilmiş UDS $22 Çoklu-DID yanıtını (62 <DID1><data1> <DID2><data2> ...) her DID için ayrı payload dizisine çözer
+    static func extractMultiDIDPayloads(
+        didsWithLengths: [(did: String, length: Int)],
+        from rawResponse: String
+    ) throws -> [String: [UInt8]] {
+        let bytes = try extractResponseBytes(from: rawResponse)
+        guard !bytes.isEmpty else {
+            throw ISOTPError.noData
+        }
+        guard bytes[0] == 0x62 else {
+            let got = String(format: "%02X", bytes[0])
+            throw ISOTPError.unexpectedResponsePrefix(expected: "62", got: got)
+        }
+
+        var result: [String: [UInt8]] = [:]
+        result.reserveCapacity(didsWithLengths.count)
+        var offset = 1
+
+        for item in didsWithLengths {
+            let didUpper = item.did.uppercased()
+            let didBytes = try hexToBytes(didUpper)
+            guard didBytes.count == 2, item.length > 0 else {
+                throw ISOTPError.malformedFrame("Geçersiz DID tanımı: \(didUpper)")
+            }
+            guard offset + 2 + item.length <= bytes.count else {
+                throw ISOTPError.malformedFrame("Çoklu-DID yanıtı kısa (\(bytes.count) byte, beklenen >= \(offset + 2 + item.length))")
+            }
+            guard bytes[offset] == didBytes[0], bytes[offset + 1] == didBytes[1] else {
+                let got = String(format: "%02X%02X", bytes[offset], bytes[offset + 1])
+                throw ISOTPError.unexpectedResponsePrefix(expected: didUpper, got: got)
+            }
+            let start = offset + 2
+            result[didUpper] = Array(bytes[start..<(start + item.length)])
+            offset = start + item.length
+        }
+
+        return result
+    }
+
     /// UDS 19 02 FF yanıtını DTC listesine çözer (59 02 <mask> [hi, mid, sub, status]...)
     static func parseUDSDTCs(from rawResponse: String, ecu: ECUModule) throws -> [DTCEntry] {
         let bytes = try extractResponseBytes(from: rawResponse)
