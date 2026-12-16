@@ -370,7 +370,64 @@ def main() -> int:
                     if ref not in by_id:
                         errors.append(f"Katalogda olmayan sensor ID referansi ({ref}): {sf}")
 
-    print(f"Swift yapisal, referans ve iOS 16 uyumluluk taramasi: {len(swift_files)} dosya incelendi.")
+    # 5b. Swift Enum / Extension Member Reference Audit
+    enum_members: dict[str, set[str]] = {}
+    for sf in swift_files:
+        if os.sep + "Sources" + os.sep not in sf:
+            continue
+        lines = open(sf, encoding="utf-8").read().splitlines()
+        active_type = None
+        depth = 0
+        known_enums: set[str] = set()
+        for raw_line in lines:
+            code = re.sub(r"//.*", "", raw_line)
+            m_enum = re.search(r"\benum\s+([A-Za-z_]\w*)", code)
+            if m_enum and active_type is None:
+                active_type = m_enum.group(1)
+                enum_members.setdefault(active_type, {"allCases", "init", "rawValue", "self", "Type"})
+                depth = 0
+            if active_type:
+                depth += code.count("{") - code.count("}")
+                if re.search(r"^\s*case\s+", code):
+                    after_case = re.sub(r"^\s*case\s+", "", code)
+                    for part in after_case.split(","):
+                        pm = re.match(r"\s*([A-Za-z_]\w*)", part)
+                        if pm:
+                            enum_members[active_type].add(pm.group(1))
+                for fm in re.finditer(r"\b(?:func|var|let)\s+([A-Za-z_]\w*)", code):
+                    enum_members[active_type].add(fm.group(1))
+                if depth <= 0 and "}" in code:
+                    active_type = None
+
+    for sf in swift_files:
+        if os.sep + "Sources" + os.sep not in sf:
+            continue
+        lines = open(sf, encoding="utf-8").read().splitlines()
+        ext_type = None
+        depth = 0
+        for raw_line in lines:
+            code = re.sub(r"//.*", "", raw_line)
+            m_ext = re.search(r"\bextension\s+([A-Za-z_]\w*)", code)
+            if m_ext and ext_type is None and m_ext.group(1) in enum_members:
+                ext_type = m_ext.group(1)
+                depth = 0
+            if ext_type:
+                depth += code.count("{") - code.count("}")
+                for fm in re.finditer(r"\b(?:func|var|let)\s+([A-Za-z_]\w*)", code):
+                    enum_members[ext_type].add(fm.group(1))
+                if depth <= 0 and "}" in code:
+                    ext_type = None
+
+    for sf in swift_files:
+        lines = open(sf, encoding="utf-8").read().splitlines()
+        for lineno, raw_line in enumerate(lines, 1):
+            code = re.sub(r"//.*", "", raw_line)
+            for em in re.finditer(r"\b([A-Z][A-Za-z0-9_]*)\.([a-zA-Z_]\w*)", code):
+                tname, member = em.group(1), em.group(2)
+                if tname in enum_members and member not in enum_members[tname]:
+                    errors.append(f"Bilinmeyen enum uyesi '{tname}.{member}': {sf}:{lineno}")
+
+    print(f"Swift yapisal, enum uye referansi ve iOS 16 uyumluluk taramasi: {len(swift_files)} dosya incelendi.")
 
     # 6. Config & Asset Validation
     for root_dir, _, filenames in os.walk(os.path.join(ROOT, "Resources", "Assets.xcassets")):

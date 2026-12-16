@@ -1,6 +1,6 @@
 import Foundation
 
-struct QuickECMSummary: Equatable {
+struct QuickECMSummary: Equatable, Sendable {
     let vin: String?
     let calibrationID: String?
     let ecuName: String
@@ -26,7 +26,7 @@ extension ELM327Session {
             vinText = ECUIdentityDecoder.decodePayload(payload, for: .vin)
         }
 
-        for calDID in [IdentityDID.calibrationNumber, IdentityDID.softwareNumber] where calText == nil {
+        for calDID in [IdentityDID.calibrationRef, IdentityDID.softwareNumber] where calText == nil {
             if let rawCal = try? await sendGuarded(calDID.rawValue, timeout: 1.5),
                let payload = try? ISOTPParser.extractPayload(forPID: calDID.rawValue, from: rawCal) {
                 responded = true
@@ -40,6 +40,10 @@ extension ELM327Session {
                (try? ISOTPParser.extractPayload(forPID: "222002", from: rawRPM)) != nil {
                 responded = true
             }
+        }
+
+        if responded {
+            markECUCommunicationEstablished()
         }
 
         return QuickECMSummary(

@@ -341,9 +341,14 @@ final class ClioTelemetryTests: XCTestCase {
         let emmGroups = SensorCatalog.pollGroups(for: ["emm_voltage", "emm_soc", "emm_alt_load", "emm_ss_status"])
         XCTAssertEqual(emmGroups.count, 4)
 
-        // ECM grubu 2 kez üst üste başarısız olunca grup soğumaya girer, ancak ECM ECU soğumasına girmez
+        // Car Scanner Pro uyumu: ECM (7E0) geçici NO DATA hatasında 2. denemede hemen susturulmaz, 10 ardışık hatada grup soğumaya girer; ECM asla tam ECU soğumasına girmez
         _ = await session.pollGroup(ecmGroup)
         _ = await session.pollGroup(ecmGroup)
+        let earlyCooldown = await session.isGroupInCooldown(ecmGroup)
+        XCTAssertFalse(earlyCooldown)
+        for _ in 0..<8 {
+            _ = await session.pollGroup(ecmGroup)
+        }
         let ecmGroupCooldown = await session.isGroupInCooldown(ecmGroup)
         XCTAssertTrue(ecmGroupCooldown)
         let countBeforeSkip = transport.nonATCommandCount

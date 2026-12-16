@@ -99,6 +99,11 @@ actor ELM327Session {
         hasECUCommunication
     }
 
+    func markECUCommunicationEstablished() {
+        consecutiveNoDataCount = 0
+        hasECUCommunication = true
+    }
+
     func initializeAdapter() async throws {
         await acquireGate()
         defer { releaseGate() }
