@@ -26,7 +26,16 @@ final class SimulatedELM327Transport: OBDTransport {
     var scenario: DemoScenario = .normalDriving
     private var currentHeader: String = "7E0"
     private let startTime = Date()
+    private var scenarioStartTime = Date()
     private var sootMassInRegen: Double = 21.4
+
+    func applyScenario(_ newScenario: DemoScenario) {
+        if scenario != newScenario || newScenario == .dpfRegen {
+            scenarioStartTime = Date()
+            sootMassInRegen = 21.4
+        }
+        scenario = newScenario
+    }
 
     func disconnect() async {
         isConnected = false
@@ -56,8 +65,9 @@ final class SimulatedELM327Transport: OBDTransport {
             return "OK\r>"
         }
 
-        if cmd == "1902FF" {
-            return simulatedUDSDTCResponse(for: currentHeader) + "\r>"
+        if cmd == "1902FF" || cmd == "1902AF" || cmd == "19023B" {
+            let maskHex = String(cmd.suffix(2))
+            return simulatedUDSDTCResponse(for: currentHeader, maskHex: maskHex) + "\r>"
         }
         if cmd == "03" {
             if scenario == .warningDemo && currentHeader == "7E0" {
@@ -168,6 +178,7 @@ final class SimulatedELM327Transport: OBDTransport {
             reverseSw = 0
 
         case .dpfRegen:
+            let regenT = Date().timeIntervalSince(scenarioStartTime)
             speed = 86 + sin(t * 0.2) * 8
             gear = 5
             rpm = speed * 23.2
@@ -179,7 +190,7 @@ final class SimulatedELM327Transport: OBDTransport {
             coolant = 91.5 + sin(t * 0.15) * 1.2
             oil = 101.8 + sin(t * 0.1) * 1.4
             dpfTemp = 612 + sin(t * 0.6) * 22
-            sootMassInRegen = max(2.1, 21.4 - t * 0.08)
+            sootMassInRegen = max(2.1, 21.4 - regenT * 0.08)
             dpfSoot = sootMassInRegen
             dpfDiff = 42 + sin(t * 0.5) * 8
             regenAuth = 1
@@ -336,6 +347,33 @@ final class SimulatedELM327Transport: OBDTransport {
             }
             return encodeMultiFrame(prefix: "62255A", payload: bytes)
 
+        // ECM 7E0 PyREN CLIP (25 sensör)
+        case ("7E0", "2224A9"): return encode22(pid, u24(regenAuth == 1 ? 12 : 384))
+        case ("7E0", "222488"): return encode22(pid, u16(regenAuth == 1 ? 1 : 412))
+        case ("7E0", "222487"): return encode22(pid, u16(11.4 * 10.0))
+        case ("7E0", "2224A5"): return encode22(pid, u16(2.15 * 100.0))
+        case ("7E0", "222432"): return encode22(pid, u16(((regenAuth == 1 ? 625.0 : 280.0) * 10.0) + 2730.0))
+        case ("7E0", "222447"): return encode22(pid, u16((95.0 + (rpm / 4000.0) * 240.0) * 10.0))
+        case ("7E0", "22246D"): return encode22(pid, [regenAuth])
+        case ("7E0", "222407"): return encode22(pid, u16((pedal > 55 || regenAuth == 1 ? 0.0 : 26.5) / 0.0488))
+        case ("7E0", "222564"): return encode22(pid, u16((pedal > 55 || regenAuth == 1 ? 0.0 : 34.0) / 0.0488))
+        case ("7E0", "2228C9"): return encode22(pid, u16((68.0 + 273.0) / 0.1))
+        case ("7E0", "222403"): return encode22(pid, u16((68.0 - pedal * 0.35) / 0.01))
+        case ("7E0", "222404"): return encode22(pid, u16(88.0 / 0.0488))
+        case ("7E0", "22256B"): return encode22(pid, u16(76.0 * 20.492))
+        case ("7E0", "222004"): return encode22(pid, u16(((18.0 + pedal * 2.15) * 32.0) + 12800.0))
+        case ("7E0", "222008"): return encode22(pid, u16(((38.5 + sin(t * 0.05) * 2.0) * 10.0) + 2730.0))
+        case ("7E0", "222809"): return encode22(pid, u16((4.2 + pedal * 0.34) * 100.0))
+        case ("7E0", "22280D"): return encode22(pid, u16((regenAuth == 1 ? 6.40 : 0.0) * 100.0))
+        case ("7E0", "222171"): return encode22(pid, [0])
+        case ("7E0", "22201A"): return encode22(pid, [coolant < 45 ? 1 : 0])
+        case ("7E0", "222025"): return encode22(pid, [pedal < 5 && speed > 10 ? 1 : 0])
+        case ("7E0", "222045"): return encode22(pid, [gear == 0 ? 1 : 0])
+        case ("7E0", "22222A"): return encode22(pid, u16(11.8 * 10.0))
+        case ("7E0", "222229"): return encode22(pid, [1])
+        case ("7E0", "222006"): return encode22(pid, u24(124851))
+        case ("7E0", "2222AB"): return encode22(pid, u24(18422))
+
         // Cluster 743
         case ("743", "222203"): return encode22(pid, u16(31.4 * 100))
         case ("743", "222202"): return encode22(pid, u16(31.6 * 100))
@@ -351,6 +389,12 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("743", "222604"):
             let km = scenario == .warningDemo ? 131240.0 : 124848.5
             return encode22(pid, u32(km * 100))
+        // Cluster 743 PyREN CLIP (5 sensör)
+        case ("743", "220203"): return encode22(pid, u16(9450))
+        case ("743", "220204"): return encode22(pid, u16(245))
+        case ("743", "22020D"): return encode22(pid, u16(9450))
+        case ("743", "222008"): return encode22(pid, [0])
+        case ("743", "222002"): return encode22(pid, [0])
 
         // BCM 745 (T4_VS Ph2)
         case ("745", "228000"): return encode22(pid, u16(14.32 * 100))
@@ -368,6 +412,11 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("745", "228081"): return encode22(pid, [UInt8(scenario == .warningDemo ? 2 : 1)])
         case ("745", "2134"):
             return encodeMultiFrame(prefix: "6134", payload: u16(4820) + u16(615) + [0, 0, 0, 0])
+        // BCM 745 PyREN CLIP (4 sensör)
+        case ("745", "228005"): return encode22(pid, u32(412000))
+        case ("745", "2200C5"): return encode22(pid, u16(68.5 / 0.01))
+        case ("745", "224015"): return encode22(pid, u16(1842))
+        case ("745", "228003"): return encode22(pid, [4])
 
         // EMM 74D
         case ("74D", "228050"): return encode22(pid, [u8(((scenario == .warningDemo ? 74.0 : 88.5) - 69.0) / 0.5)])
@@ -404,6 +453,9 @@ final class SimulatedELM327Transport: OBDTransport {
             let altEnc = u16(altW)
             p[37] = altEnc[0]; p[38] = altEnc[1] // AL, AM
             return encodeMultiFrame(prefix: "6134", payload: p)
+        // EMM 74D PyREN CLIP (2 sensör)
+        case ("74D", "228022"): return encode22(pid, [1])
+        case ("74D", "2110"): return encodeMultiFrame(prefix: "6110", payload: [0x80, 0x00, 0x00, 0x00, 0x00, 0x00])
 
         // ABS 740
         case ("740", "224B0E"): return encode22(pid, [pedal < 8 ? 24 : 0])
@@ -432,11 +484,22 @@ final class SimulatedELM327Transport: OBDTransport {
                 UInt8((raw >> 8) & 0xFF),
                 UInt8(raw & 0xFF)
             ])
+        // ABS 740 PyREN CLIP (4 sensör)
+        case ("740", "224B42"): return encode22(pid, u16((cos(t * 0.45) * 22.0 + 3276.7) / 0.1))
+        case ("740", "224B4E"): return encode22(pid, [u8(750.0 / 50.0)])
+        case ("740", "22012F"): return encode22(pid, [u8(14.3 / 0.1)])
+        case ("740", "224B35"):
+            return encodeMultiFrame(prefix: "624B35", payload: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
 
         // EPS 742
         case ("742", "220112"): return encode22(pid, signed16(sin(t * 0.45) * 3.8 * 10.0))
         case ("742", "22012E"): return encode22(pid, [UInt8(bitPattern: Int8(38 / 2))])
         case ("742", "22012F"): return encode22(pid, u16(14.22 * 256.0))
+        // EPS 742 PyREN CLIP (4 sensör)
+        case ("742", "22012C"): return encode22(pid, [UInt8(bitPattern: Int8(clamping: Int((sin(t * 0.45) * 8.0).rounded())))])
+        case ("742", "220115"): return encode22(pid, [speed < 30 ? 95 : 62])
+        case ("742", "220160"): return encode22(pid, [100])
+        case ("742", "220207"): return encode22(pid, u24(124849.4 * 100))
 
         // Park 74E
         case ("74E", "222037"):
@@ -474,20 +537,21 @@ final class SimulatedELM327Transport: OBDTransport {
         }
     }
 
-    private func simulatedUDSDTCResponse(for header: String) -> String {
+    private func simulatedUDSDTCResponse(for header: String, maskHex: String = "AF") -> String {
+        let prefix = "5902\(maskHex)"
         if scenario == .warningDemo {
             switch header {
             case "7E0":
                 // P0299-00 (02 99 00, status 0x09 -> TestFailed+Confirmed) + P2002-00 (20 02 00, status 0x04 -> Pending)
-                return encodeMultiFrame(prefix: "5902FF", payload: [0x02, 0x99, 0x00, 0x09, 0x20, 0x02, 0x00, 0x04])
+                return encodeMultiFrame(prefix: prefix, payload: [0x02, 0x99, 0x00, 0x09, 0x20, 0x02, 0x00, 0x04])
             case "745":
                 // B1214-00 (92 14 00, status 0x08 -> Confirmed)
-                return "5902FF92140008"
+                return "\(prefix)92140008"
             default:
-                return "5902FF"
+                return prefix
             }
         }
-        return "5902FF"
+        return prefix
     }
 
     // MARK: - Hex Encoding Helpers
@@ -537,9 +601,47 @@ final class SimulatedELM327Transport: OBDTransport {
             }
         }
 
-        guard pid.hasPrefix("22F1") else { return nil }
+        guard pid.hasPrefix("22F1") || pid == "2180" || pid == "2181" else { return nil }
 
         let demoVIN = "VF15R0G0H59123456"
+
+        // Renault DiagOnCAN 2180 & 2181 yanıtları (gerçek Clio IV Ph2 mimarisinde BCM 745 ve ABS 740 dahil 8 beyin destekler)
+        if pid == "2181" {
+            if header == "74E" || header == "752" { return "7F2112" }
+            let vinPayload = Array(demoVIN.utf8) + [0xA5, 0x5A] // 17 byte VIN + 2 byte CRC
+            return encodeMultiFrame(prefix: "6181", payload: vinPayload)
+        }
+
+        if pid == "2180" {
+            let r2Configs: [String: (partLower: String, vdiag: UInt8, itg: String, hwLower: String, sw: [UInt8], ed: [UInt8], cal: [UInt8], partBPL: UInt8, hwBPL: UInt8)] = [
+                "745": ("17689", 0x45, "4BE", "10412", [0x11, 0x04], [0x11, 0x04], [0x19, 0x82], 0x02, 0x01),
+                "740": ("08914", 0x09, "037", "01205", [0x09, 0x10], [0x05, 0x41], [0x91, 0x02], 0x01, 0x01),
+                "743": ("06812", 0x08, "214", "01140", [0x14, 0x08], [0x08, 0x02], [0x99, 0x21], 0x01, 0x01),
+                "742": ("03412", 0x04, "345", "00981", [0x04, 0x20], [0x04, 0x20], [0x01, 0x05], 0x01, 0x01),
+                "744": ("05832", 0x04, "269", "01040", [0x02, 0x09], [0x02, 0x09], [0x00, 0x12], 0x02, 0x01),
+                "74D": ("64521", 0x07, "A73", "60118", [0x07, 0x12], [0x07, 0x12], [0x88, 0x10], 0x01, 0x01),
+                "799": ("03198", 0x06, "009", "00811", [0x06, 0x03], [0x06, 0x03], [0x77, 0x41], 0x01, 0x01),
+                "712": ("57892", 0x11, "837", "50912", [0x09, 0x13], [0x09, 0x13], [0x90, 0x01], 0x01, 0x01)
+            ]
+            guard let cfg = r2Configs[header] else { return "7F2112" }
+            var p: [UInt8] = []
+            p.append(contentsOf: Array(cfg.partLower.prefix(5).utf8))
+            p.append(cfg.vdiag)
+            p.append(contentsOf: Array(cfg.itg.prefix(3).utf8))
+            p.append(contentsOf: Array(cfg.hwLower.prefix(5).utf8))
+            p.append(contentsOf: cfg.sw)
+            p.append(contentsOf: cfg.ed)
+            p.append(contentsOf: cfg.cal)
+            p.append(cfg.partBPL)
+            p.append(cfg.hwBPL)
+            p.append(contentsOf: [0x00, 0x00])
+            return encodeMultiFrame(prefix: "6180", payload: p)
+        }
+
+        // Gerçek Clio IV Ph2 uyumu: BCM (745) ve ABS (740) 22F1xx desteklemez -> 7F 22 31 döndürüp 2180/2181 fallback yolunu doğrular
+        if header == "745" || header == "740" {
+            return "7F2231"
+        }
 
         struct MockECUIdentity {
             let partNumber: String       // 22F187

@@ -233,20 +233,20 @@ def main() -> int:
                 errors.append(f"ECU audit uyumsuzlugu {sid}: beklenen {expected}, bulunan {actual}")
     print(f"ECU JSON audit paritesi: {len(VERIFIED_ECU_AUDIT)} / {len(VERIFIED_ECU_AUDIT)} sensor dogrulandi.")
 
-    # 2. SimulatedELM327Transport Coverage (100% Baseline + ECU Identity & IMA)
+    # 2. SimulatedELM327Transport Coverage (100% All 181 Sensors + ECU Identity 22F1xx/2180/2181 & IMA)
     sim_path = os.path.join(ROOT, "Sources", "OBD", "SimulatedELM327Transport.swift")
     sim_text = open(sim_path, encoding="utf-8").read()
     sim_cases = set(re.findall(r'case\s*\("([0-9A-F]+)",\s*"([0-9A-F]+)"\)', sim_text))
-    for s in baseline_sensors:
+    for s in swift_sensors:
         if (s["header"], s["pid"]) not in sim_cases:
             errors.append(f"SimulatedELM327Transport eksik PID: {s['id']} ({s['header']} {s['pid']})")
     for ecu_name, hdr in ECU_TO_HEADER.items():
         if f'"{hdr}"' not in sim_text:
             errors.append(f"SimulatedELM327Transport eksik ECU header: {ecu_name} ({hdr})")
-    for ima_pid in ("22FDC5", "22FD0E", "22FD0F", "22FD10"):
+    for ima_pid in ("22FDC5", "22FD0E", "22FD0F", "22FD10", "2180", "2181"):
         if f'"{ima_pid}"' not in sim_text:
-            errors.append(f"SimulatedELM327Transport eksik EDC17C84 IMA DID: {ima_pid}")
-    print(f"Simulator PID kapsami: {len(baseline_sensors)} / {len(baseline_sensors)} temel sensor + 11 ECU kimlik + 4 IMA DID dogrulandi.")
+            errors.append(f"SimulatedELM327Transport eksik kimlik/IMA servisi: {ima_pid}")
+    print(f"Simulator PID kapsami: {len(swift_sensors)} / {len(swift_sensors)} sensor (100%) + 11 ECU kimlik (22F1xx + 2180/2181) + 4 IMA DID dogrulandi.")
 
     # 3. Formula Evaluation Boundary Test
     for fill in (0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF):
@@ -322,7 +322,19 @@ def main() -> int:
         print(f"ECU Kimlik DID dogrulamasi: {len(id_dids)} UDS 22F1xx + {len(ima_dids)} IMA DID salt-okunur.")
 
     # 5. Swift Structural, Cross-Reference, Removed Symbols & iOS 16 Audit
-    forbidden_ios17 = ["@Observable", "ContentUnavailableView", ".symbolEffect", "chartScrollableAxes", "SensoryFeedback"]
+    forbidden_ios17 = [
+        "@Observable",
+        "ContentUnavailableView",
+        ".symbolEffect",
+        "chartScrollableAxes",
+        "SensoryFeedback",
+        "engine.combustion",
+        "car.front.waves.up",
+        "circle.dotted.and.circle",
+        "gauge.with.dots.needle.67percent",
+        "gauge.with.dots.needle.33percent",
+        "key.radiowaves.forward",
+    ]
     removed_symbols = [
         "tpmsPark",
         "TPMSReport",

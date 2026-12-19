@@ -42,6 +42,9 @@ struct SensorsCatalogView: View {
             }
         }
         .background(RSTheme.bgPrimary)
+        .onChange(of: inspectedSensor) { newSensor in
+            store.watchedSensorID = newSensor?.id
+        }
         .sheet(item: $inspectedSensor) { sensor in
             SensorInspectorSheet(sensor: sensor, store: store)
         }
@@ -158,7 +161,7 @@ private struct SensorInspectorSheet: View {
         let reading = store.readings[sensor.id]
         let points = store.history[sensor.id] ?? []
 
-        NavigationView {
+        NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     RSCard {

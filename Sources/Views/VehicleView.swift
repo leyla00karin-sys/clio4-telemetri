@@ -66,10 +66,14 @@ struct VehicleView: View {
         let parkSgI = store.readings["park_sgi"]?.value
         let parkSgD = store.readings["park_sgd"]?.value
         let closest = store.readings["park_closest"]?.value
-        let revVal = store.readings["emm_reverse_sw"]?.value
-        let revActive = (revVal ?? 0) >= 0.5
+        let gearVal = store.readings["ecm_gear"]?.value
+        let emmRevVal = store.readings["emm_reverse_sw"]?.value
+        let revKnown = gearVal != nil || emmRevVal != nil
+        let revActive = (gearVal.map { Int($0.rounded()) < 0 } ?? false) || ((emmRevVal ?? 0) >= 0.5)
         let hbVal = store.readings["cluster_handbrake"]?.value
-        let hbActive = (hbVal ?? 0) >= 0.5
+        let hbCode = hbVal.map { Int($0.rounded()) }
+        let hbKnown = (hbCode == 0 || hbCode == 1)
+        let hbActive = (hbCode == 1)
 
         let closestValid = closest != nil && (closest ?? 255) < 250
         let closestColor: Color = {
@@ -107,13 +111,13 @@ struct VehicleView: View {
                     )
                     MetricTile(
                         title: "GERİ VİTES",
-                        valueText: revVal != nil ? (revActive ? "AKTİF" : "KAPALI") : "—",
+                        valueText: revKnown ? (revActive ? "AKTİF" : "KAPALI") : "—",
                         unit: "",
                         accent: revActive ? RSTheme.warnOrange : RSTheme.textSecondary
                     )
                     MetricTile(
                         title: "EL FRENİ",
-                        valueText: hbVal != nil ? (hbActive ? "ÇEKİLİ" : "İNİK") : "—",
+                        valueText: hbKnown ? (hbActive ? "ÇEKİLİ" : "İNİK") : "—",
                         unit: "",
                         accent: hbActive ? RSTheme.rsYellow : RSTheme.okGreen
                     )
@@ -154,7 +158,7 @@ struct VehicleView: View {
 
         return Group {
             RSCard {
-                SectionHeaderRow(title: "MANUEL KLİMA (CAMAN 744)", icon: "snowflake", accent: RSTheme.accentBlue)
+                SectionHeaderRow(title: "MANUEL KLİMA (CAMAN 744 & ECM)", icon: "snowflake", accent: RSTheme.accentBlue)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     MetricTile(
                         title: "EVAPORATÖR",
@@ -166,7 +170,20 @@ struct VehicleView: View {
                         title: "KOMPRESÖR",
                         valueText: v("caman_comp_watts").map { String(format: "%.0f", $0) } ?? "—",
                         unit: "W",
-                        accent: (v("caman_comp_watts") ?? 0) > 100 ? RSTheme.rsYellow : .white
+                        accent: (v("caman_comp_watts") ?? 0) > 100 ? RSTheme.rsYellow : .white,
+                        subtitle: v("ecm_ac_request").map { Int($0.rounded()) >= 1 ? "AC Talebi: Açık" : "AC Talebi: Kapalı" }
+                    )
+                    MetricTile(
+                        title: "KLİMA GAZ BASINCI",
+                        valueText: v("ecm_ac_pressure").map { String(format: "%.1f", $0) } ?? "—",
+                        unit: "bar",
+                        accent: RSTheme.accentBlue
+                    )
+                    MetricTile(
+                        title: "SU / DIŞ HAVA",
+                        valueText: v("ecm_coolant_temp").map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "°C",
+                        subtitle: v("cluster_ambient_temp").map { String(format: "Dış ortam %.0f °C", $0) }
                     )
                 }
             }
@@ -206,10 +223,12 @@ struct VehicleView: View {
 
     private var expertiseSection: some View {
         let exp = store.analysis.expertise
+        let waterVal = store.readings["ecm_water_in_diesel"]?.value
+        let brakeFluidVal = store.readings["cluster_brake_fluid_min"]?.value
 
         return Group {
             RSCard {
-                SectionHeaderRow(title: "EKSPERTİZ TARAMASI (4 BEYİN)", icon: "checkmark.shield.fill")
+                SectionHeaderRow(title: "EKSPERTİZ TARAMASI (6 BEYİN KM)", icon: "checkmark.shield.fill")
 
                 Button {
                     store.runExpertiseScan()
@@ -229,7 +248,7 @@ struct VehicleView: View {
                     .foregroundColor(store.connectionState.isConnected ? .black : RSTheme.textMuted)
                     .cornerRadius(12)
                 }
-                .disabled(!store.connectionState.isConnected || store.isScanningExpertise)
+                .disabled(!store.connectionState.isConnected || store.isScanningExpertise || store.isScanningDTCs || store.isScanningECUIdentities)
 
                 HStack {
                     StatusPill(text: exp.verdict, color: RSTheme.color(for: exp.severity))
@@ -243,14 +262,26 @@ struct VehicleView: View {
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     MetricTile(title: "GÖSTERGE (743)", valueText: exp.clusterKm.map { String(format: "%.0f", $0) } ?? "—", unit: "km")
+                    MetricTile(title: "MOTOR BEYNİ (7E0)", valueText: exp.ecmKm.map { String(format: "%.0f", $0) } ?? "—", unit: "km")
                     MetricTile(title: "GÖSTERGE DIŞ (743)", valueText: exp.clusterExtKm.map { String(format: "%.0f", $0) } ?? "—", unit: "km")
                     MetricTile(title: "ABS BEYNİ (740)", valueText: exp.absKm.map { String(format: "%.0f", $0) } ?? "—", unit: "km")
-                    MetricTile(title: "EMM BEYNİ (74D)", valueText: exp.emmKm.map { String(format: "%.0f", $0) } ?? "—", unit: "km")
+                    MetricTile(
+                        title: "EMM BEYNİ (74D)",
+                        valueText: exp.emmKm.map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "km",
+                        subtitle: exp.emmKmSaturated ? "24-bit sayaç tavanı" : nil
+                    )
+                    MetricTile(
+                        title: "EPS BEYNİ (742)",
+                        valueText: exp.epsKm.map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "km",
+                        subtitle: exp.epsKmSaturated ? "24-bit sayaç tavanı" : nil
+                    )
                 }
             }
 
             RSCard {
-                SectionHeaderRow(title: "GÜVENLİK, ANAHTAR & BAKIM İZLERİ", icon: "key.radiowaves.forward")
+                SectionHeaderRow(title: "GÜVENLİK, ANAHTAR & BAKIM İZLERİ", icon: "key.fill")
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     MetricTile(
                         title: "AİRBAG KAZA",
@@ -282,6 +313,18 @@ struct VehicleView: View {
                         title: "ARIZA SİLME",
                         valueText: exp.dtcClearedHours.map { String(format: "%.0f sa", $0) } ?? "—",
                         unit: exp.dtcClearedKm.map { String(format: "%.0f km", $0) } ?? ""
+                    )
+                    MetricTile(
+                        title: "MAZOTTA SU",
+                        valueText: waterVal.map { $0 >= 0.5 ? "SU ALGILANDI" : "TEMİZ" } ?? "—",
+                        unit: "",
+                        accent: (waterVal ?? 0) >= 0.5 ? RSTheme.dangerRed : RSTheme.okGreen
+                    )
+                    MetricTile(
+                        title: "FREN HİDROLİĞİ",
+                        valueText: brakeFluidVal.map { $0 >= 0.5 ? "SEVİYE DÜŞÜK" : "NORMAL" } ?? "—",
+                        unit: "",
+                        accent: (brakeFluidVal ?? 0) >= 0.5 ? RSTheme.dangerRed : RSTheme.okGreen
                     )
                 }
             }
@@ -330,7 +373,7 @@ struct VehicleView: View {
                     trailingText: store.dtcReports.isEmpty ? nil : "\(totalDTCs) kayıt"
                 )
 
-                Text("Güvenlik kilidi aktif: Uygulama yalnızca arıza kodlarını okur (Mod 03/07 + UDS 19 02 FF). Hiçbir beyne silme veya yazma komutu göndermez.")
+                Text("Güvenlik kilidi aktif: Uygulama yalnızca gerçek arıza kodlarını okur (Mod 03/07 + PyREN UDS 19 02 AF). Hiçbir beyne silme veya yazma komutu göndermez.")
                     .font(.caption2)
                     .foregroundColor(RSTheme.textSecondary)
 
@@ -352,10 +395,24 @@ struct VehicleView: View {
                     .foregroundColor(store.connectionState.isConnected ? .black : RSTheme.textMuted)
                     .cornerRadius(12)
                 }
-                .disabled(!store.connectionState.isConnected || store.isScanningDTCs)
+                .disabled(!store.connectionState.isConnected || store.isScanningDTCs || store.isScanningExpertise || store.isScanningECUIdentities)
             }
 
             ForEach(store.dtcReports) { report in
+                let badge: (String, Color) = {
+                    switch report.scanState {
+                    case .clean:
+                        return ("Temiz", RSTheme.okGreen)
+                    case .faultsFound:
+                        return ("\(report.entries.count) DTC", RSTheme.dangerRed)
+                    case .noResponse:
+                        return ("Yanıt Yok", RSTheme.textMuted)
+                    case .unsupported:
+                        return ("Destek Yok", RSTheme.textMuted)
+                    case .error:
+                        return ("Okuma Hatası", RSTheme.warnOrange)
+                    }
+                }()
                 RSCard {
                     HStack {
                         Image(systemName: report.ecu.symbolName)
@@ -364,10 +421,7 @@ struct VehicleView: View {
                             .font(.caption.weight(.bold))
                             .foregroundColor(.white)
                         Spacer()
-                        StatusPill(
-                            text: report.entries.isEmpty ? "Temiz" : "\(report.entries.count) DTC",
-                            color: report.entries.isEmpty ? RSTheme.okGreen : RSTheme.dangerRed
-                        )
+                        StatusPill(text: badge.0, color: badge.1)
                     }
 
                     if report.entries.isEmpty {

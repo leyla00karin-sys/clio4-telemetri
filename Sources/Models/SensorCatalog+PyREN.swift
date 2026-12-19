@@ -626,7 +626,7 @@ extension SensorCatalog {
             category: .chassis,
             pollTier: .medium,
             decimals: 0,
-            requiresFlowControl: false,
+            requiresFlowControl: true,
             sourceTag: .pyrenCLIP
         ),
 
@@ -687,7 +687,7 @@ extension SensorCatalog {
             modeAndPID: "220207",
             equation: "((A*65536)+(B*256)+C)*0.01",
             minValue: 0,
-            maxValue: 500000,
+            maxValue: 167772.15,
             unit: "km",
             category: .expertise,
             pollTier: .onDemand,

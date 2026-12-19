@@ -211,7 +211,7 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertTrue(ELM327Session.isAllowedCommand("03"))
         XCTAssertTrue(ELM327Session.isAllowedCommand("07"))
 
-        // Yazma / silme / reset / güvenlik / oturum açma komutları engellenmeli
+        // Yazma / silme / reset / güvenlik / oturum açma / çok satırlı enjeksiyon / ATMA & ATPP komutları engellenmeli
         XCTAssertFalse(ELM327Session.isAllowedCommand(""))
         XCTAssertFalse(ELM327Session.isAllowedCommand("04"))
         XCTAssertFalse(ELM327Session.isAllowedCommand("1003"))
@@ -221,14 +221,24 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertFalse(ELM327Session.isAllowedCommand("3B078001"))
         XCTAssertFalse(ELM327Session.isAllowedCommand("2701"))
         XCTAssertFalse(ELM327Session.isAllowedCommand("1103"))
+        XCTAssertFalse(ELM327Session.isAllowedCommand("222002\r14FFFFFF"))
+        XCTAssertFalse(ELM327Session.isAllowedCommand("ATZ;14FFFFFF"))
+        XCTAssertFalse(ELM327Session.isAllowedCommand("ATMA"))
+        XCTAssertFalse(ELM327Session.isAllowedCommand("ATPP0CSVar"))
     }
 
     func testUDSDTCParser() throws {
-        let entries = try ISOTPParser.parseUDSDTCs(from: "5902FF02990009", ecu: .ecm)
+        // Gerçek aktif/onaylı arıza (0x09) çözülmeli; yalnızca hazırlık biti olan (0x50 = 0x40|0x10) sahte kayıtlar elenmeli
+        let entries = try ISOTPParser.parseUDSDTCs(from: "5902AF0299000920020050", ecu: .ecm)
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries[0].code, "P0299")
         XCTAssertTrue(entries[0].statusFlags.contains(.testFailed))
         XCTAssertTrue(entries[0].statusFlags.contains(.confirmed))
+
+        // CAN 0x00 dolgulu çift uzunluklu Mod 03 yanıtında adet byte'ı (0x01) kayma yaratmamalı
+        let obdPadded = try ISOTPParser.parseOBDDTCs(from: "4301200200", isPending: false, ecu: .ecm)
+        XCTAssertEqual(obdPadded.count, 1)
+        XCTAssertEqual(obdPadded[0].code, "P2002")
     }
 
     func testTelemetryAnalyzerColdStartNoFalseRegenAndCriticalDetection() {
@@ -598,8 +608,13 @@ final class ClioTelemetryTests: XCTestCase {
 
         let espOff = try XCTUnwrap(SensorCatalog.sensor(id: "abs_esp_off_state"))
         XCTAssertEqual(espOff.ecu, .abs)
+        XCTAssertTrue(espOff.requiresFlowControl)
         XCTAssertEqual(try FormulaEvaluator.shared.evaluate(espOff.equation, bytes: [0x00, 0x80]), 1.0, accuracy: 0.001)
         XCTAssertEqual(try FormulaEvaluator.shared.evaluate(espOff.equation, bytes: [0xFF, 0x7F]), 0.0, accuracy: 0.001)
+
+        let handbrake = try XCTUnwrap(SensorCatalog.sensor(id: "cluster_handbrake"))
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(handbrake.equation, bytes: [0x80]), 0.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(handbrake.equation, bytes: [0x81]), 1.0, accuracy: 0.001)
 
         let epsCurrent = try XCTUnwrap(SensorCatalog.sensor(id: "eps_motor_current"))
         XCTAssertEqual(epsCurrent.ecu, .eps)
@@ -668,6 +683,47 @@ final class ClioTelemetryTests: XCTestCase {
         XCTAssertEqual(ecmRecord.vin?.count, 17)
         XCTAssertNotNil(ecmRecord.partNumber)
         XCTAssertEqual(ecmRecord.injectorIMACodes.count, 4)
+
+        // BCM (745) ve ABS (740) gerçek Clio IV Ph2 gibi 22F1xx reddedip 2180/2181 DiagOnCAN fallback ile tam okunmalı
+        let bcmRecord = try XCTUnwrap(records.first(where: { $0.ecu == .bcm }))
+        XCTAssertEqual(bcmRecord.status, .responded)
+        XCTAssertEqual(bcmRecord.partNumber, "284B117689")
+        XCTAssertEqual(bcmRecord.vin, "VF15R0G0H59123456")
+
+        let absRecord = try XCTUnwrap(records.first(where: { $0.ecu == .abs }))
+        XCTAssertEqual(absRecord.status, .responded)
+        XCTAssertEqual(absRecord.partNumber, "4766008914")
+        XCTAssertEqual(absRecord.vin, "VF15R0G0H59123456")
+    }
+
+    func test24BitOdometerCeilingDoesNotTriggerFalseTamperAlert() {
+        let now = Date()
+        // 192.400 km'deki %100 orijinal araç: EMM ve EPS 24-bit x 0.01 km (167.772,15 km) tavanında doyuma ulaşmış
+        let highMileageOriginal: [String: SensorReading] = [
+            "cluster_km": SensorReading(sensorID: "cluster_km", value: 192_400.0, rawBytes: [], timestamp: now),
+            "ecm_mileage": SensorReading(sensorID: "ecm_mileage", value: 192_398.0, rawBytes: [], timestamp: now),
+            "cluster_ext_km": SensorReading(sensorID: "cluster_ext_km", value: 192_402.5, rawBytes: [], timestamp: now),
+            "abs_km": SensorReading(sensorID: "abs_km", value: 192_405.0, rawBytes: [], timestamp: now),
+            "emm_km": SensorReading(sensorID: "emm_km", value: 167_772.15, rawBytes: [], timestamp: now),
+            "eps_km": SensorReading(sensorID: "eps_km", value: 167_772.15, rawBytes: [], timestamp: now)
+        ]
+        let report = TelemetryAnalyzer.analyze(readings: highMileageOriginal)
+        XCTAssertTrue(report.expertise.emmKmSaturated)
+        XCTAssertTrue(report.expertise.epsKmSaturated)
+        XCTAssertEqual(report.expertise.severity, .info)
+        XCTAssertFalse(report.alerts.contains(where: { $0.id == "km_mismatch" }))
+    }
+
+    func testTruncatedMultiFrameThrowsDedicatedError() {
+        // 14 byte (00E) beyan edilip tek çerçevede (7 byte) kesilmiş yanıt malformedFrame değil truncatedMultiFrame fırlatmalı
+        XCTAssertThrowsError(try ISOTPParser.extractPayload(forPID: "224B35", from: "00E\n0:624B3500800000")) { err in
+            guard case ISOTPError.truncatedMultiFrame(let rec, let exp) = err else {
+                XCTFail("Expected truncatedMultiFrame, got \(err)")
+                return
+            }
+            XCTAssertEqual(rec, 7)
+            XCTAssertEqual(exp, 14)
+        }
     }
 
     func testAuditRegressionsISOTPAndFormulaAndConcurrency() async throws {

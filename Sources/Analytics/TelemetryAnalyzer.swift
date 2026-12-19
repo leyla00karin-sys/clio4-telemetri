@@ -73,8 +73,12 @@ struct BatteryHealthReport {
 struct OdometerExpertiseReport {
     let clusterKm: Double?
     let clusterExtKm: Double?
+    let ecmKm: Double?
     let absKm: Double?
     let emmKm: Double?
+    let epsKm: Double?
+    let emmKmSaturated: Bool
+    let epsKmSaturated: Bool
     let maxSpreadKm: Double?
     let verdict: String
     let severity: AlertSeverity
@@ -180,6 +184,43 @@ enum TelemetryAnalyzer {
             ))
         }
 
+        if let oilTemp = val("ecm_oil_temp"), oilTemp > 125 {
+            let isCrit = oilTemp > 132
+            engineScore -= isCrit ? 25 : 15
+            alerts.append(VehicleAlert(
+                id: "oil_temp_high",
+                severity: isCrit ? .critical : .warning,
+                title: "Yüksek Motor Yağı Sıcaklığı",
+                detail: String(format: "Motor yağı %.1f °C seviyesine ulaştı.", oilTemp),
+                advice: "Yüksek devir ve yükü düşürün; yağ soğutucusu ve RN0720/RN17 yağ viskozitesini kontrol edin.",
+                category: .engine
+            ))
+        }
+
+        if let waterInFuel = val("ecm_water_in_diesel"), waterInFuel >= 0.5 {
+            engineScore -= 25
+            alerts.append(VehicleAlert(
+                id: "water_in_diesel",
+                severity: .critical,
+                title: "Mazot Filtresinde Su Algılandı",
+                detail: "EDC17C84 yakıt filtresi su sensörü aktif uyarı veriyor.",
+                advice: "Yüksek basınç pompası ve enjektör hasarını önlemek için mazot filtresindeki suyu tahliye edin veya filtreyi değiştirin.",
+                category: .engine
+            ))
+        }
+
+        if let brakeFluidLow = val("cluster_brake_fluid_min"), brakeFluidLow >= 0.5 {
+            engineScore -= 25
+            alerts.append(VehicleAlert(
+                id: "brake_fluid_low",
+                severity: .critical,
+                title: "Fren Hidroliği Seviyesi Düşük",
+                detail: "Gösterge paneli minimum fren hidroliği uyarısı aktif.",
+                advice: "Fren hidroliği haznesini, balata aşınmasını ve olası hat kaçaklarını derhal kontrol edin.",
+                category: .chassis
+            ))
+        }
+
         // 2. DPF & Emisyon Analizi (EDC17C84 gerçek aktif durum DID'leri: 222056 & 22254F)
         let soot = val("ecm_dpf_soot")
         let sootPct = soot.map { min(100.0, max(0.0, ($0 / 35.0) * 100.0)) }
@@ -279,8 +320,8 @@ enum TelemetryAnalyzer {
                 }
             }
         }
-        let injVerdict: String
-        let injSeverity: AlertSeverity
+        var injVerdict: String
+        var injSeverity: AlertSeverity
         if let maxVal = validZfc.map({ abs($0) }).max() {
             if maxVal > 50 {
                 injVerdict = "Yüksek Sapma — Enjektör Kontrolü"
@@ -305,6 +346,22 @@ enum TelemetryAnalyzer {
         } else {
             injVerdict = "Veri Bekleniyor"
             injSeverity = .info
+        }
+
+        if let maxFbc = validFbc.map({ abs($0) }).max(), maxFbc > 2.5 {
+            injScore -= 15
+            if injSeverity == .info {
+                injVerdict = "FBC Sapması — Rölanti Dengesi İzlenmeli"
+                injSeverity = .warning
+            }
+            alerts.append(VehicleAlert(
+                id: "fbc_high",
+                severity: .warning,
+                title: "Enjektör FBC Rölanti Denge Sapması",
+                detail: String(format: "Maksimum FBC düzeltmesi %.2f mg/hub (Yayılım: %.2f mg/hub).", maxFbc, fbcSpread ?? maxFbc),
+                advice: "Rölanti silindir dengelemesinde fark yükselmiş; enjektör temizliği/geri dönüş kontrolü önerilir.",
+                category: .engine
+            ))
         }
 
         let injReport = InjectorHealthReport(
@@ -368,7 +425,7 @@ enum TelemetryAnalyzer {
         } else if val("ecm_battery_temp_est") != nil {
             batterySourceLabel = "ECM (7E0) Yedek"
         } else {
-            batterySourceLabel = "EMM (74D) — Yanıt Bekleniyor"
+            batterySourceLabel = "ECM (7E0) + BCM (745) — Yanıt Bekleniyor"
         }
 
         let effectiveVoltage = primaryV ?? fallbackVoltageV
@@ -464,12 +521,27 @@ enum TelemetryAnalyzer {
             totalStarts: totalStarts
         )
 
-        // 5. Ekspertiz & KM Tutarlılık Analizi
+        // 5. Ekspertiz & KM Tutarlılık Analizi (24-bit x 0.01 km = 167.772,15 km donanım tavanı korumalı)
         let cKm = val("cluster_km")
         let extKm = val("cluster_ext_km")
+        let ecmKm = val("ecm_mileage")
         let absKm = val("abs_km")
         let emmKm = val("emm_km")
-        let kmList = [cKm, extKm, absKm, emmKm].compactMap { $0 }.filter { $0 > 0 }
+        let epsKm = val("eps_km")
+
+        let wideRangeKms = [cKm, extKm, ecmKm, absKm].compactMap { $0 }.filter { $0 > 0 }
+        let referenceMaxKm = wideRangeKms.max() ?? 0
+        let emmSaturated = emmKm.map { is24BitCentiKmSaturatedOrWrapped($0, referenceKm: referenceMaxKm) } ?? false
+        let epsSaturated = epsKm.map { is24BitCentiKmSaturatedOrWrapped($0, referenceKm: referenceMaxKm) } ?? false
+
+        var kmList = wideRangeKms
+        if let emm = emmKm, emm > 0, !emmSaturated {
+            kmList.append(emm)
+        }
+        if let eps = epsKm, eps > 0, !epsSaturated {
+            kmList.append(eps)
+        }
+
         let kmSpread: Double? = kmList.count >= 2 ? ((kmList.max() ?? 0) - (kmList.min() ?? 0)) : nil
         let kmVerdict: String
         let kmSeverity: AlertSeverity
@@ -481,8 +553,8 @@ enum TelemetryAnalyzer {
                     id: "km_mismatch",
                     severity: .critical,
                     title: "Kilometre Beyin Kayıtları Tutarsız",
-                    detail: String(format: "Gösterge, ABS ve EMM kayıtları arasında %.0f km fark tespit edildi.", sp),
-                    advice: "Gösterge veya ABS/EMM modüllerinden biri değişmiş ya da müdahale görmüş olabilir.",
+                    detail: String(format: "Gösterge, Motor ve ABS/Şasi kayıtları arasında %.0f km fark tespit edildi.", sp),
+                    advice: "Gösterge veya şasi modüllerinden biri değişmiş ya da müdahale görmüş olabilir.",
                     category: .expertise
                 ))
             } else if sp > 150 {
@@ -512,8 +584,12 @@ enum TelemetryAnalyzer {
         let expertiseReport = OdometerExpertiseReport(
             clusterKm: cKm,
             clusterExtKm: extKm,
+            ecmKm: ecmKm,
             absKm: absKm,
             emmKm: emmKm,
+            epsKm: epsKm,
+            emmKmSaturated: emmSaturated,
+            epsKmSaturated: epsSaturated,
             maxSpreadKm: kmSpread,
             verdict: kmVerdict,
             severity: kmSeverity,
@@ -550,5 +626,19 @@ enum TelemetryAnalyzer {
             battery: batteryReport,
             expertise: expertiseReport
         )
+    }
+
+    /// 24-bit x 0.01 km (`0xFFFFFF * 0.01 = 167.772,15 km`) donanım sayacı doyma veya modulo taşma kontrolü (EMM / EPS)
+    private static func is24BitCentiKmSaturatedOrWrapped(_ valueKm: Double, referenceKm: Double) -> Bool {
+        let ceiling = 167_772.16
+        guard referenceKm > 167_700.0 else { return false }
+        if abs(valueKm - 167_772.15) <= 50.0 {
+            return true
+        }
+        let wrapped = referenceKm.truncatingRemainder(dividingBy: ceiling)
+        if abs(valueKm - wrapped) <= 1_500.0 {
+            return true
+        }
+        return false
     }
 }

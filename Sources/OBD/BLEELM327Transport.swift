@@ -459,6 +459,11 @@ extension BLEELM327Transport: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
+        // Aktif bekleyen bir komut yoksa (zaman aşımı sonrası gecikmeli '>' prompt gelmişse) tampona yazma
+        guard commandContinuation != nil else {
+            responseBuffer = ""
+            return
+        }
         let chunk = String(decoding: data, as: UTF8.self)
         responseBuffer.append(chunk)
 

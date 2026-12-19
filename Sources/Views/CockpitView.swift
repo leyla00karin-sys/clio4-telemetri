@@ -102,7 +102,7 @@ struct CockpitView: View {
         return RSCard {
             SectionHeaderRow(
                 title: "SÜRÜŞ KOKPİTİ",
-                icon: "gauge.with.dots.needle.67percent",
+                icon: "speedometer",
                 trailingText: String(format: "Yük %%%.0f · Gaz %%%.0f", load, pedal)
             )
 
@@ -229,13 +229,14 @@ struct CockpitView: View {
 
     private var thermalStripCard: some View {
         let coolant = val("ecm_coolant_temp")
+        let oil = val("ecm_oil_temp")
         let turbine = val("ecm_turbine_temp")
         let intake = val("ecm_intake_temp")
         let ambient = val("cluster_ambient_temp")
 
         return RSCard {
             SectionHeaderRow(title: "SICAKLIKLAR", icon: "thermometer.medium")
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 MetricTile(
                     title: "HARARET",
                     valueText: coolant.map { String(format: "%.0f", $0) } ?? "—",
@@ -244,14 +245,23 @@ struct CockpitView: View {
                     isStale: isStale("ecm_coolant_temp", maxAge: 15.0)
                 )
                 MetricTile(
+                    title: "MOTOR YAĞI",
+                    valueText: oil.map { String(format: "%.0f", $0) } ?? "—",
+                    unit: "°C",
+                    accent: (oil ?? 90) > 125 ? RSTheme.dangerRed : ((oil ?? 90) > 112 ? RSTheme.warnOrange : RSTheme.okGreen),
+                    isStale: isStale("ecm_oil_temp", maxAge: 15.0)
+                )
+                MetricTile(
                     title: "TURBO °C",
                     valueText: turbine.map { String(format: "%.0f", $0) } ?? "—",
                     unit: "°C",
                     accent: (turbine ?? 0) > 750 ? RSTheme.dangerRed : ((turbine ?? 0) > 550 ? RSTheme.warnOrange : RSTheme.rsYellow),
                     isStale: isStale("ecm_turbine_temp", maxAge: 15.0)
                 )
+            }
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 MetricTile(
-                    title: "EMME",
+                    title: "EMME HAVASI",
                     valueText: intake.map { String(format: "%.0f", $0) } ?? "—",
                     unit: "°C",
                     accent: RSTheme.accentBlue,

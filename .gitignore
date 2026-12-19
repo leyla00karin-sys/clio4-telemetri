@@ -4,3 +4,5 @@ DerivedData/
 .DS_Store
 *.ipa
 *.xcarchive
+__pycache__/
+*.py[cod]

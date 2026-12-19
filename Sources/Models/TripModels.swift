@@ -1,6 +1,6 @@
 import Foundation
 
-struct TripSample: Identifiable, Codable, Hashable {
+struct TripSample: Identifiable, Codable, Hashable, Sendable {
     let id: UUID
     let timestamp: Date
     let values: [String: Double]
@@ -12,7 +12,7 @@ struct TripSample: Identifiable, Codable, Hashable {
     }
 }
 
-struct TripSummary: Codable, Hashable {
+struct TripSummary: Codable, Hashable, Sendable {
     let durationSeconds: TimeInterval
     let distanceKm: Double
     let maxSpeedKmh: Double
@@ -163,7 +163,7 @@ struct TripSummary: Codable, Hashable {
     }
 }
 
-struct TripSession: Identifiable, Codable, Hashable {
+struct TripSession: Identifiable, Codable, Hashable, Sendable {
     let id: UUID
     let title: String
     let startedAt: Date

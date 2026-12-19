@@ -1,6 +1,6 @@
 # Clio4 Telemetri — iPhone Kurulum ve Kullanım Rehberi
 
-Bu proje, **2018 Renault Clio IV Phase 2 (`x98Ph2`) 1.5 dCi 90 hp (`K9K 628`)** aracınızdaki 11 ECU modülünden **122 sensörü** (3 CSV paketinizdeki **97 özel sensör** + EDC17C84 çekirdek motor/DPF/turbo verileri) **Vgate iCar Pro 2S (BLE)** üzerinden anlık okuyup analiz etmek için hazırlanmış **salt-okunur** yerel iOS (SwiftUI) uygulamasıdır.
+Bu proje, **2018 Renault Clio IV Phase 2 (`x98Ph2`) 1.5 dCi 90 hp (`K9K 628`)** aracınızdaki 11 ECU modülünden **181 doğrulanmış sensörü** (137 çekirdek/özel sensör + 44 resmi PyREN CLIP sensörü, 490 Türkçe CLIP DTC + 1.065 alt tip ve 11-ECU UDS `22F1xx` / DiagOnCAN `2180`/`2181` kimlik okuma) **Vgate iCar Pro 2S (`IOS-Vlink` BLE)** üzerinden anlık okuyup analiz etmek için hazırlanmış **salt-okunur** yerel iOS (SwiftUI) uygulamasıdır.
 
 > **Güvenlik Garantisi:** Uygulama içinde `ELM327Session` seviyesinde katı salt-okunur filtre vardır. Yalnızca `AT` ve okuma servisleri (`01, 03, 07, 0A, 19, 21, 22`) çalışır; beyin yazma veya arıza silme komutları (`04, 14, 2E, 3B, 27, 11`) kod düzeyinde engellenmiştir.
 

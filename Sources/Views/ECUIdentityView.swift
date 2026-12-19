@@ -57,7 +57,7 @@ struct ECUIdentityView: View {
                 trailingText: store.ecuIdentityRecords.isEmpty ? nil : "\(respondedCount)/\(ECUModule.allCases.count) Beyin"
             )
 
-            Text("Salt-okunur UDS 22F1xx kimlik taraması (Parça No, VIN, HW/SW, Kalibrasyon, Üretici) ve EDC17C84 Enjektör IMA kodları. Yazma veya kodlama komutu gönderilmez.")
+            Text("Salt-okunur UDS 22F1xx + Renault DiagOnCAN 2180/2181 kimlik taraması (Parça No, VIN, HW/SW, Kalibrasyon, Üretici) ve EDC17C84 Enjektör IMA kodları. Yazma veya kodlama komutu gönderilmez.")
                 .font(.caption2)
                 .foregroundColor(RSTheme.textSecondary)
 
@@ -124,7 +124,7 @@ struct ECUIdentityView: View {
             if let vin = primaryVIN {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("OKUNAN ŞASİ NO (22F190)")
+                        Text("OKUNAN ŞASİ NO (22F190 / 2181)")
                             .font(.caption2.weight(.semibold))
                             .foregroundColor(RSTheme.textMuted)
                         Text(vin)
@@ -336,7 +336,7 @@ struct ECUIdentityView: View {
                                     Text(field.did.labelTR)
                                         .font(.caption2.weight(.semibold))
                                         .foregroundColor(RSTheme.textSecondary)
-                                    Text("22\(field.did.didCode)")
+                                    Text(field.sourceCommand)
                                         .font(.system(size: 10, design: .monospaced))
                                         .foregroundColor(RSTheme.textMuted)
                                 }

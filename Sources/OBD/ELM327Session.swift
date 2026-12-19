@@ -32,9 +32,11 @@ actor ELM327Session {
     private var multiDIDDisabledECUs: Set<ECUModule> = []
     private var consecutiveNoDataCount: Int = 0
     private(set) var hasECUCommunication: Bool = false
+    private(set) var lastPollTransmittedCount: Int = 0
+    private var lastWakeupProbeDate: Date = .distantPast
 
     private static let multiFramePIDs: Set<String> = [
-        "22255A", "2134", "222037", "2174", "22A002", "222901"
+        "22255A", "2134", "222037", "2174", "22A002", "222901", "224B35", "2180", "2181"
     ]
 
     // Async FIFO serileştirme kapısı: eşzamanlı aktör çağrılarının ATSH/ATCRA veya BLE komutlarını bölmesini engeller
@@ -77,9 +79,12 @@ actor ELM327Session {
         return false
     }
 
-    /// Salt-okunur güvenlik kilidi: Yalnızca AT yapılandırma ve okuma servislerine (01, 03, 07, 0A, 19, 21, 22) izin verir.
-    /// ECU yazma/silme/reset/güvenlik komutları (04, 11, 14, 27, 2E, 2F, 31, 3B, 3D vb.) kesinlikle engellenir.
+    /// Salt-okunur güvenlik kilidi: Yalnızca güvenli AT yapılandırma ve okuma servislerine (01, 03, 07, 0A, 19, 21, 22) izin verir.
+    /// Çok satırlı komut enjeksiyonu, ATMA/ATPP ve ECU yazma/silme/reset/güvenlik komutları (04, 10, 11, 14, 27, 2E, 2F, 31, 3B, 3D vb.) kesinlikle engellenir.
     nonisolated static func isAllowedCommand(_ rawCommand: String) -> Bool {
+        if rawCommand.contains("\r") || rawCommand.contains("\n") || rawCommand.contains(";") {
+            return false
+        }
         let cmd = rawCommand
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: " ", with: "")
@@ -87,6 +92,10 @@ actor ELM327Session {
 
         guard !cmd.isEmpty else { return false }
         if cmd.hasPrefix("AT") {
+            let blockedATPrefixes = ["ATMA", "ATMR", "ATMT", "ATPP", "ATSD", "ATSS"]
+            if blockedATPrefixes.contains(where: { cmd.hasPrefix($0) }) {
+                return false
+            }
             return true
         }
         guard cmd.count >= 2 else { return false }
@@ -97,6 +106,10 @@ actor ELM327Session {
 
     func ecuCommunicationEstablished() -> Bool {
         hasECUCommunication
+    }
+
+    func lastCycleTransmittedCount() -> Int {
+        lastPollTransmittedCount
     }
 
     func markECUCommunicationEstablished() {
@@ -119,6 +132,8 @@ actor ELM327Session {
         multiDIDDisabledECUs.removeAll()
         consecutiveNoDataCount = 0
         hasECUCommunication = false
+        lastPollTransmittedCount = 0
+        lastWakeupProbeDate = .distantPast
         resetBackoff()
 
         // PyREN + Car Scanner Pro CAN 500 kbps (ISO 15765-4) optimize başlangıç dizisi
@@ -154,7 +169,34 @@ actor ELM327Session {
         defer { releaseGate() }
 
         var allReadings: [SensorReading] = []
+        var transmittedGroups = 0
         var index = 0
+
+        // Kontak kapalıyken tüm gruplar soğumaya girdiyse 1 Hz hafif ECM uyanma yoklaması yap;
+        // sürücü marşa bastığı anda soğumayı sıfırlayıp göstergeleri 60 sn beklemeden uyandır.
+        if !groups.isEmpty && groups.allSatisfy({ group in
+            let isWatched = watchedSensorID != nil && group.sensors.contains(where: { $0.id == watchedSensorID })
+            return !isWatched && isGroupCurrentlyInCooldownLocked(group)
+        }) {
+            let now = Date()
+            if now.timeIntervalSince(lastWakeupProbeDate) >= 1.0 {
+                lastWakeupProbeDate = now
+                if (try? await configureTargetLocked(ecu: .ecm, requiresFlowControl: false)) != nil,
+                   let rawProbe = try? await sendGuardedLocked("222002 1", timeout: 0.7),
+                   (try? ISOTPParser.extractPayload(forPID: "222002", from: rawProbe)) != nil {
+                    noteValidBusReplyLocked()
+                    resetBackoff()
+                    appendLog(direction: "INFO", message: "ECM uyandı, tüm sensör soğuma sayaçları sıfırlandı")
+                } else {
+                    hasECUCommunication = false
+                    lastPollTransmittedCount = 0
+                    return []
+                }
+            } else {
+                lastPollTransmittedCount = 0
+                return []
+            }
+        }
 
         while index < groups.count {
             if Task.isCancelled { break }
@@ -193,6 +235,7 @@ actor ELM327Session {
 
                 let batchKey = "\(group.ecu.rawValue):" + batch.map(\.did).joined(separator: "+")
                 if batch.count >= 2 && !failedMultiDIDBatches.contains(batchKey) {
+                    transmittedGroups += 1
                     if let batchedReadings = await pollMultiDIDBatchLocked(batch, ecu: group.ecu, totalRespBytes: totalRespBytes, batchKey: batchKey) {
                         allReadings.append(contentsOf: batchedReadings)
                         index = lookahead
@@ -201,6 +244,7 @@ actor ELM327Session {
                     // Otomatik Geri Dönüş (Auto-Fallback): Aynı turda tek tek oku ki veri boşluğu oluşmasın
                     for item in batch {
                         if Task.isCancelled { break }
+                        transmittedGroups += 1
                         let single = await pollSingleGroupLocked(item.group, bypassCooldown: false)
                         allReadings.append(contentsOf: single)
                     }
@@ -209,11 +253,13 @@ actor ELM327Session {
                 }
             }
 
+            transmittedGroups += 1
             let single = await pollSingleGroupLocked(group, bypassCooldown: isWatched)
             allReadings.append(contentsOf: single)
             index += 1
         }
 
+        lastPollTransmittedCount = transmittedGroups
         return allReadings
     }
 
@@ -239,9 +285,10 @@ actor ELM327Session {
     private func learnedLengthForBatchableGroup(_ group: SensorPollGroup) -> Int? {
         let pid = group.modeAndPID.uppercased()
         guard pid.count == 6, pid.hasPrefix("22") else { return nil }
+        let ecuPIDKey = "\(group.ecu.rawValue):\(pid)"
         let knownMulti = group.requiresFlowControl
             || Self.multiFramePIDs.contains(pid)
-            || discoveredMultiFramePIDs.contains(pid)
+            || discoveredMultiFramePIDs.contains(ecuPIDKey)
         guard !knownMulti else { return nil }
         let did = String(pid.dropFirst(2))
         return learnedDIDLengths["\(group.ecu.rawValue):\(did)"]
@@ -317,9 +364,10 @@ actor ELM327Session {
 
         do {
             let pidUpper = group.modeAndPID.uppercased()
+            let ecuPIDKey = "\(group.ecu.rawValue):\(pidUpper)"
             let knownMultiFrame = group.requiresFlowControl
                 || Self.multiFramePIDs.contains(pidUpper)
-                || discoveredMultiFramePIDs.contains(pidUpper)
+                || discoveredMultiFramePIDs.contains(ecuPIDKey)
             try await configureTargetLocked(ecu: group.ecu, requiresFlowControl: knownMultiFrame)
             let timeout: TimeInterval = knownMultiFrame ? 1.8 : 1.0
             let canUseHint = useSingleFrameCountHint && !knownMultiFrame
@@ -330,13 +378,19 @@ actor ELM327Session {
                 raw = try await sendGuardedLocked(commandToSend, timeout: timeout)
             } catch {
                 await handleBusNoDataOrTimeoutLocked()
-                recordFailure(for: group, isPermanentRejection: false)
+                recordFailure(for: group, isPermanentRejection: false, bypassCooldown: bypassCooldown)
                 return []
             }
 
             var payload: [UInt8]
             do {
                 payload = try ISOTPParser.extractPayload(forPID: pidUpper, from: raw)
+            } catch ISOTPError.truncatedMultiFrame where canUseHint {
+                // Global " 1" hızlandırmasını kapatma; yalnızca bu ECU+PID çiftini çoklu çerçeve olarak öğren!
+                discoveredMultiFramePIDs.insert(ecuPIDKey)
+                try await configureTargetLocked(ecu: group.ecu, requiresFlowControl: true)
+                let fullRaw = try await sendGuardedLocked(pidUpper, timeout: 1.8)
+                payload = try ISOTPParser.extractPayload(forPID: pidUpper, from: fullRaw)
             } catch ISOTPError.busBusyOrError(let msg) where canUseHint && msg == "?" {
                 useSingleFrameCountHint = false
                 let fallbackRaw = try await sendGuardedLocked(pidUpper, timeout: timeout)
@@ -347,12 +401,12 @@ actor ELM327Session {
                 payload = try ISOTPParser.extractPayload(forPID: pidUpper, from: fallbackRaw)
             } catch ISOTPError.noData {
                 await handleBusNoDataOrTimeoutLocked()
-                recordFailure(for: group, isPermanentRejection: false)
+                recordFailure(for: group, isPermanentRejection: false, bypassCooldown: bypassCooldown)
                 return []
             } catch ISOTPError.negativeResponse(_, let nrc) {
                 noteValidBusReplyLocked()
                 // NRC 0x31 (RequestOutOfRange) / 0x12: bu kalibrasyonda desteklenmeyen PID -> hızlı soğuma
-                recordFailure(for: group, isPermanentRejection: nrc == 0x31 || nrc == 0x12)
+                recordFailure(for: group, isPermanentRejection: nrc == 0x31 || nrc == 0x12, bypassCooldown: bypassCooldown)
                 return []
             }
 
@@ -362,7 +416,7 @@ actor ELM327Session {
             // Eğer " 1" kısaltması çoklu çerçeveli bir PID'i kestiği için outOfBoundsByte oluştuysa
             // tam yanıtı yeniden iste ve bu PID'i çoklu çerçeve olarak işaretle
             if evalResult.hadOutOfBounds && canUseHint {
-                discoveredMultiFramePIDs.insert(pidUpper)
+                discoveredMultiFramePIDs.insert(ecuPIDKey)
                 try await configureTargetLocked(ecu: group.ecu, requiresFlowControl: true)
                 let fullRaw = try await sendGuardedLocked(pidUpper, timeout: 1.8)
                 let fullPayload = try ISOTPParser.extractPayload(forPID: pidUpper, from: fullRaw)
@@ -371,13 +425,13 @@ actor ELM327Session {
             }
 
             if evalResult.readings.isEmpty {
-                recordFailure(for: group, isPermanentRejection: false)
+                recordFailure(for: group, isPermanentRejection: false, bypassCooldown: bypassCooldown)
             } else {
                 recordSuccess(for: group)
                 // Self-Learning: tek çerçeveli UDS $22 DID payload uzunluğunu kaydet (1..4 byte)
                 if pidUpper.count == 6,
                    pidUpper.hasPrefix("22"),
-                   !discoveredMultiFramePIDs.contains(pidUpper),
+                   !discoveredMultiFramePIDs.contains(ecuPIDKey),
                    !Self.multiFramePIDs.contains(pidUpper),
                    !group.requiresFlowControl,
                    (1...4).contains(payload.count) {
@@ -387,7 +441,7 @@ actor ELM327Session {
             }
             return evalResult.readings
         } catch {
-            recordFailure(for: group, isPermanentRejection: false)
+            recordFailure(for: group, isPermanentRejection: false, bypassCooldown: bypassCooldown)
             return []
         }
     }
@@ -397,7 +451,7 @@ actor ELM327Session {
         hasECUCommunication = true
     }
 
-    /// Car Scanner Pro "NO DATA yanıtları eşiği = 40": ardışık 40 yanıtsızlıkta başlık/oturum durumunu tazeler
+    /// Car Scanner Pro "NO DATA yanıtları eşiği = 40": ardışık 40 yanıtsızlıkta tüm AT biçimleme ve CAN oturumunu tazeler
     private func handleBusNoDataOrTimeoutLocked() async {
         consecutiveNoDataCount += 1
         if consecutiveNoDataCount >= noDataReconnectThreshold {
@@ -405,11 +459,11 @@ actor ELM327Session {
             hasECUCommunication = false
             activeECU = nil
             activeFlowControlKey = nil
-            appendLog(direction: "INFO", message: "40 NO DATA eşiği aşıldı, ELM327 CAN oturumu tazeleniyor")
-            _ = try? await sendGuardedLocked("ATSP6", timeout: 1.0)
-            _ = try? await sendGuardedLocked("ATAT1", timeout: 1.0)
-            _ = try? await sendGuardedLocked("ATCAF1", timeout: 1.0)
-            _ = try? await sendGuardedLocked("ATFCSD300000", timeout: 1.0)
+            resetBackoff()
+            appendLog(direction: "INFO", message: "40 NO DATA eşiği aşıldı, ELM327 CAN oturumu tam tazeleniyor")
+            for cmd in ["ATE0", "ATL0", "ATS0", "ATH0", "ATAL", "ATSP6", "ATAT1", "ATST32", "ATCAF1", "ATFCSD300000"] {
+                _ = try? await sendGuardedLocked(cmd, timeout: 1.0)
+            }
         }
     }
 
@@ -449,7 +503,15 @@ actor ELM327Session {
         ecuCooldownUntil.removeValue(forKey: group.ecu)
     }
 
-    private func recordFailure(for group: SensorPollGroup, isPermanentRejection: Bool) {
+    private func recordFailure(for group: SensorPollGroup, isPermanentRejection: Bool, bypassCooldown: Bool = false) {
+        // Manuel on-demand (Ekspertiz) sorgularında desteklenmeyen tekil opsiyonel PID'ler canlı ECU soğumasını tetiklememeli
+        if bypassCooldown {
+            if isPermanentRejection {
+                groupCooldownUntil[group.key] = Date().addingTimeInterval(cooldownDuration)
+            }
+            return
+        }
+
         // Car Scanner Pro "Kısmi Veri Okuma Hataları -> Göz ardı et":
         // ECM (7E0) üzerinde geçici NO DATA / kısmi okuma hatalarında sensörü hemen 60s susturma!
         let threshold: Int
@@ -481,7 +543,7 @@ actor ELM327Session {
         }
     }
 
-    /// Tüm 11 Clio IV modülünden salt-okunur arıza kodu (DTC) taraması yapar (OBD 03/07 + UDS 19 02 FF)
+    /// Tüm 11 Clio IV modülünden salt-okunur arıza kodu (DTC) taraması yapar (OBD 03/07 + PyREN UDS 19 02 AF)
     func scanAllDTCs(progressHandler: (@Sendable (ECUModule, Int, Int) -> Void)? = nil) async -> [ECUDTCReport] {
         await acquireGate()
         defer { releaseGate() }
@@ -491,33 +553,52 @@ actor ELM327Session {
         let total = allModules.count
 
         for (idx, ecu) in allModules.enumerated() {
+            if Task.isCancelled { break }
             progressHandler?(ecu, idx + 1, total)
             var found: [DTCEntry] = []
             var note = "Temiz — Arıza kaydı yok"
+            var state: ECUDTCScanState = .clean
 
             do {
                 try await configureTargetLocked(ecu: ecu, requiresFlowControl: true)
-                let udsRaw = try await sendGuardedLocked("1902FF", timeout: 2.0)
+                // PyREN CLIP resmi gerçek arıza maskesi (1902AF): 0x10/0x40 testNotCompleted bitlerini ve BUFFER FULL taşmasını önler
+                let udsRaw = try await sendGuardedLocked("1902AF", timeout: 2.2)
                 let udsEntries = try ISOTPParser.parseUDSDTCs(from: udsRaw, ecu: ecu)
+                noteValidBusReplyLocked()
                 found.append(contentsOf: udsEntries)
+                state = .clean
             } catch ISOTPError.noData {
                 note = "Yanıt vermedi (uyku veya opsiyonel modül)"
+                state = .noResponse
             } catch ISOTPError.negativeResponse(let sid, let nrc) {
+                noteValidBusReplyLocked()
                 note = String(format: "UDS DTC okuma desteklenmedi (7F %02X %02X)", sid, nrc)
+                state = .unsupported
             } catch {
-                note = "Okuma tamamlandı"
+                note = "Okuma hatası: \(error.localizedDescription)"
+                state = .error
             }
 
             // Motor beyninde standart OBD Mod 03 (Onaylı) ve Mod 07 (Bekleyen) kontrolü
             if ecu == .ecm {
                 if let raw03 = try? await sendGuardedLocked("03", timeout: 2.0),
                    let obd03 = try? ISOTPParser.parseOBDDTCs(from: raw03, isPending: false, ecu: .ecm) {
+                    noteValidBusReplyLocked()
+                    if state == .error || state == .noResponse || state == .unsupported {
+                        state = .clean
+                        note = "Temiz — Arıza kaydı yok"
+                    }
                     for item in obd03 where !found.contains(where: { $0.code == item.code }) {
                         found.append(item)
                     }
                 }
                 if let raw07 = try? await sendGuardedLocked("07", timeout: 2.0),
                    let obd07 = try? ISOTPParser.parseOBDDTCs(from: raw07, isPending: true, ecu: .ecm) {
+                    noteValidBusReplyLocked()
+                    if state == .error || state == .noResponse || state == .unsupported {
+                        state = .clean
+                        note = "Temiz — Arıza kaydı yok"
+                    }
                     for item in obd07 where !found.contains(where: { $0.code == item.code }) {
                         found.append(item)
                     }
@@ -525,7 +606,8 @@ actor ELM327Session {
             }
 
             if !found.isEmpty {
-                note = "\(found.count) adet kayıt bulundu"
+                note = "\(found.count) adet arıza kaydı bulundu"
+                state = .faultsFound
             }
 
             reports.append(
@@ -533,7 +615,8 @@ actor ELM327Session {
                     ecu: ecu,
                     entries: found,
                     statusNote: note,
-                    scannedAt: Date()
+                    scannedAt: Date(),
+                    scanState: state
                 )
             )
         }
@@ -543,7 +626,7 @@ actor ELM327Session {
 
     // MARK: - Serialization Gate & Transport Helpers
 
-    private func acquireGate() async {
+    func acquireGate() async {
         if !isGateLocked {
             isGateLocked = true
             return
@@ -553,7 +636,7 @@ actor ELM327Session {
         }
     }
 
-    private func releaseGate() {
+    func releaseGate() {
         if !gateWaiters.isEmpty {
             let next = gateWaiters.removeFirst()
             next.resume()
@@ -574,7 +657,7 @@ actor ELM327Session {
         return try await sendGuardedLocked(command, timeout: timeout)
     }
 
-    private func configureTargetLocked(ecu: ECUModule, requiresFlowControl: Bool) async throws {
+    func configureTargetLocked(ecu: ECUModule, requiresFlowControl: Bool) async throws {
         // PyREN / Car Scanner AT optimizasyonu:
         // ECU değiştiğinde ATSH + ATCRA + ATFCSH bir kez ayarlanır, ATFCSM1 açık tutulur (tur içi ATFCSM0/1 trafiği sıfır).
         if activeECU != ecu {
@@ -593,7 +676,7 @@ actor ELM327Session {
         }
     }
 
-    private func sendGuardedLocked(_ command: String, timeout: TimeInterval) async throws -> String {
+    func sendGuardedLocked(_ command: String, timeout: TimeInterval) async throws -> String {
         guard Self.isAllowedCommand(command) else {
             appendLog(direction: "BLOCKED", message: command)
             throw TransportError.commandBlocked(command)

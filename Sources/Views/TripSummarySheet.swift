@@ -13,10 +13,17 @@ struct TripSummarySheet: View {
     @State private var apiKeyDraft: String = ""
     @State private var cachedCSVURL: URL?
     @State private var cachedJSONURL: URL?
+    @State private var sheetFuelPriceTRY: Double
+    @State private var cachedLocalReport: LocalTripAIReport
 
     init(trip: TripSession, store: TelemetryStore) {
         self.initialTrip = trip
         self.store = store
+        let effectivePrice = trip.summary.fuelPricePerLiterTRY >= 1.0
+            ? trip.summary.fuelPricePerLiterTRY
+            : store.fuelPricePerLiterTRY
+        _sheetFuelPriceTRY = State(initialValue: effectivePrice)
+        _cachedLocalReport = State(initialValue: TripAIAdvisor.generateLocalAnalysis(for: trip, fuelPriceTRY: effectivePrice))
     }
 
     private var trip: TripSession {
@@ -24,11 +31,14 @@ struct TripSummarySheet: View {
     }
 
     private var localReport: LocalTripAIReport {
-        TripAIAdvisor.generateLocalAnalysis(for: trip, fuelPriceTRY: store.fuelPricePerLiterTRY)
+        cachedLocalReport
     }
 
     private var effectiveCostTRY: Double {
-        trip.summary.estimatedFuelLiters * store.fuelPricePerLiterTRY
+        if abs(sheetFuelPriceTRY - trip.summary.fuelPricePerLiterTRY) < 0.001, trip.summary.estimatedCostTRY > 0 {
+            return trip.summary.estimatedCostTRY
+        }
+        return trip.summary.estimatedFuelLiters * sheetFuelPriceTRY
     }
 
     private var costPerKmTRY: Double? {
@@ -41,7 +51,7 @@ struct TripSummarySheet: View {
     }
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     headerScoreCard
@@ -61,10 +71,17 @@ struct TripSummarySheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onChange(of: sheetFuelPriceTRY) { newPrice in
+            store.fuelPricePerLiterTRY = newPrice
+            cachedLocalReport = TripAIAdvisor.generateLocalAnalysis(for: trip, fuelPriceTRY: newPrice)
+        }
         .task(id: exportCacheKey) {
             let currentTrip = trip
-            cachedCSVURL = store.tripRecorder.exportCSVFile(for: currentTrip)
-            cachedJSONURL = store.tripRecorder.exportJSONFile(for: currentTrip)
+            let exported = await Task.detached(priority: .utility) {
+                TripRecorder.writeExportFiles(for: currentTrip)
+            }.value
+            cachedCSVURL = exported.csv
+            cachedJSONURL = exported.json
         }
     }
 
@@ -159,7 +176,7 @@ struct TripSummarySheet: View {
                     valueText: String(format: "%.2f", effectiveCostTRY),
                     unit: "₺",
                     accent: RSTheme.rsYellow,
-                    subtitle: costPerKmTRY.map { String(format: "%.2f ₺/km", $0) } ?? String(format: "%.1f ₺/L", store.fuelPricePerLiterTRY)
+                    subtitle: costPerKmTRY.map { String(format: "%.2f ₺/km", $0) } ?? String(format: "%.1f ₺/L", sheetFuelPriceTRY)
                 )
                 MetricTile(
                     title: "MAX TURBO",
@@ -173,7 +190,9 @@ struct TripSummarySheet: View {
                     valueText: peakTemp.map { String(format: "%.0f", $0) } ?? "—",
                     unit: "°C",
                     accent: (peakTemp ?? 0) > 750 ? RSTheme.dangerRed : ((peakTemp ?? 0) > 550 ? RSTheme.warnOrange : RSTheme.rsYellow),
-                    subtitle: String(format: "Hararet %.0f °C", s.maxCoolantC)
+                    subtitle: s.maxOilC > 0
+                        ? String(format: "Su %.0f° · Yağ %.0f°", s.maxCoolantC, s.maxOilC)
+                        : String(format: "Hararet %.0f °C", s.maxCoolantC)
                 )
                 MetricTile(
                     title: "DPF KURUM",
@@ -190,8 +209,8 @@ struct TripSummarySheet: View {
                     .foregroundColor(RSTheme.textSecondary)
                 Spacer()
                 Stepper(
-                    String(format: "%.2f ₺/L", store.fuelPricePerLiterTRY),
-                    value: $store.fuelPricePerLiterTRY,
+                    String(format: "%.2f ₺/L", sheetFuelPriceTRY),
+                    value: $sheetFuelPriceTRY,
                     in: 1.0...200.0,
                     step: 0.50
                 )
@@ -339,7 +358,7 @@ struct TripSummarySheet: View {
                 Button {
                     UIPasteboard.general.string = TripAIAdvisor.buildPrompt(
                         for: trip,
-                        fuelPriceTRY: store.fuelPricePerLiterTRY
+                        fuelPriceTRY: sheetFuelPriceTRY
                     )
                     copiedPrompt = true
                 } label: {
@@ -436,7 +455,7 @@ struct TripSummarySheet: View {
         isLoadingAI = true
         aiErrorMessage = nil
         let targetTrip = trip
-        let price = store.fuelPricePerLiterTRY
+        let price = sheetFuelPriceTRY
 
         Task {
             do {

@@ -42,7 +42,7 @@ struct RootTabView: View {
                     }
                     .tag(AppTab.sensors)
             }
-            .accentColor(RSTheme.rsYellow)
+            .tint(RSTheme.rsYellow)
         }
         .background(RSTheme.bgPrimary.ignoresSafeArea())
         .sheet(isPresented: $store.isConnectionSheetPresented, onDismiss: {

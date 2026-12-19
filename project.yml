@@ -31,7 +31,6 @@ targets:
         CFBundleVersion: "1"
         LSRequiresIPhoneOS: true
         NSBluetoothAlwaysUsageDescription: "Vgate iCar Pro 2S OBD-II adaptörüne bağlanarak Clio IV ECU sensörlerini canlı okumak için Bluetooth erişimi gereklidir."
-        NSBluetoothPeripheralUsageDescription: "Vgate iCar Pro 2S OBD-II adaptörüne bağlanmak için Bluetooth erişimi gereklidir."
         UIBackgroundModes:
           - bluetooth-central
         UIApplicationSupportsIndirectInputEvents: true
@@ -59,9 +58,6 @@ targets:
       - sdk: Charts.framework
       - sdk: Security.framework
       - sdk: UserNotifications.framework
-      - sdk: UniformTypeIdentifiers.framework
-      - sdk: AVFoundation.framework
-      - sdk: MediaPlayer.framework
 
   ClioTelemetryTests:
     type: bundle.unit-test

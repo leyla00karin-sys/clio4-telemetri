@@ -119,6 +119,7 @@ struct AnalysisView: View {
     private var dpfSection: some View {
         let dpf = store.analysis.dpf
         let sootPct = (dpf.sootPercent ?? 0) / 100.0
+        func rv(_ id: String) -> Double? { store.readings[id]?.value }
 
         return Group {
             RSCard {
@@ -168,13 +169,15 @@ struct AnalysisView: View {
                         title: "EGZOZ °C",
                         valueText: dpf.exhaustTempC.map { String(format: "%.0f", $0) } ?? "—",
                         unit: "°C",
-                        accent: (dpf.exhaustTempC ?? 0) > 520 ? RSTheme.warnOrange : .white
+                        accent: (dpf.exhaustTempC ?? 0) > 520 ? RSTheme.warnOrange : .white,
+                        subtitle: rv("ecm_dpf_temp_target").map { String(format: "Hedef %.0f°C", $0) }
                     )
                     MetricTile(
                         title: "FARK BASINCI",
                         valueText: dpf.diffPressureMbar.map { String(format: "%.0f", $0) } ?? "—",
                         unit: "mbar",
-                        accent: (dpf.diffPressureMbar ?? 0) > 120 ? RSTheme.warnOrange : RSTheme.accentBlue
+                        accent: (dpf.diffPressureMbar ?? 0) > 120 ? RSTheme.warnOrange : RSTheme.accentBlue,
+                        subtitle: rv("ecm_dpf_gas_flow").map { String(format: "%.0f m³/h", $0) }
                     )
                     MetricTile(
                         title: "YAĞ SEYRELME",
@@ -182,6 +185,28 @@ struct AnalysisView: View {
                         unit: "%",
                         accent: (dpf.oilSootPercent ?? 0) >= 6.0 ? RSTheme.dangerRed : ((dpf.oilSootPercent ?? 0) >= 3.5 ? RSTheme.warnOrange : RSTheme.okGreen),
                         subtitle: dpf.oilVerdict
+                    )
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    MetricTile(
+                        title: "SON REJENDEN",
+                        valueText: rv("ecm_dpf_dist_since_regen").map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "km",
+                        subtitle: rv("ecm_dpf_last_regen_dur").map { String(format: "Süre %.1f dk", $0) }
+                    )
+                    MetricTile(
+                        title: "EGR KONUMU",
+                        valueText: rv("ecm_egr_pos").map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "%",
+                        accent: RSTheme.accentBlue,
+                        subtitle: rv("ecm_egr_cmd").map { String(format: "İstek %.0f%%", $0) }
+                    )
+                    MetricTile(
+                        title: "REJEN SAYACI",
+                        valueText: rv("ecm_dpf_regen_ok_cnt").map { String(format: "%.0f OK", $0) } ?? "—",
+                        unit: "",
+                        subtitle: rv("ecm_dpf_regen_fail_cnt").map { String(format: "İptal: %.0f", $0) }
                     )
                 }
             }
@@ -219,9 +244,11 @@ struct AnalysisView: View {
 
     private var injectorsSection: some View {
         let inj = store.analysis.injectors
+        let hasZFCData = inj.values.contains { $0 != nil }
         let cylData: [(String, Double)] = inj.values.enumerated().map { idx, val in
             ("Sil.\(idx + 1)", val ?? 0)
         }
+        func rv(_ id: String) -> Double? { store.readings[id]?.value }
 
         return Group {
             RSCard {
@@ -241,18 +268,25 @@ struct AnalysisView: View {
                     }
                 }
 
-                Chart(cylData, id: \.0) { item in
-                    RuleMark(y: .value("Sıfır", 0.0))
-                        .foregroundStyle(Color.white.opacity(0.25))
-                    BarMark(
-                        x: .value("Silindir", item.0),
-                        y: .value("µs", item.1)
-                    )
-                    .foregroundStyle(abs(item.1) > 50 ? RSTheme.dangerRed : (abs(item.1) > 28 ? RSTheme.warnOrange : RSTheme.okGreen))
-                    .cornerRadius(6)
+                if hasZFCData {
+                    Chart(cylData, id: \.0) { item in
+                        RuleMark(y: .value("Sıfır", 0.0))
+                            .foregroundStyle(Color.white.opacity(0.25))
+                        BarMark(
+                            x: .value("Silindir", item.0),
+                            y: .value("µs", item.1)
+                        )
+                        .foregroundStyle(abs(item.1) > 50 ? RSTheme.dangerRed : (abs(item.1) > 28 ? RSTheme.warnOrange : RSTheme.okGreen))
+                        .cornerRadius(6)
+                    }
+                    .chartYScale(domain: -100.0...100.0)
+                    .frame(height: 190)
+                } else {
+                    Text("Canlı Pilot-1 ZFC düzeltme verisi için OBD veya Demo bağlantısı bekleniyor.")
+                        .font(.caption)
+                        .foregroundColor(RSTheme.textSecondary)
+                        .padding(.vertical, 16)
                 }
-                .chartYScale(domain: -100.0...100.0)
-                .frame(height: 190)
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     ForEach(0..<4, id: \.self) { idx in
@@ -268,6 +302,47 @@ struct AnalysisView: View {
             }
 
             fbcBalanceCard(inj: inj)
+
+            RSCard {
+                SectionHeaderRow(title: "RAIL HATTI, DEBİ & MOTOR TORKU", icon: "fuelpump.fill")
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    MetricTile(
+                        title: "RAIL BASINCI",
+                        valueText: rv("ecm_rail_press").map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "bar",
+                        accent: RSTheme.accentBlue,
+                        subtitle: rv("ecm_rail_target").map { String(format: "Hedef %.0f", $0) }
+                    )
+                    MetricTile(
+                        title: "MAZOT °C",
+                        valueText: rv("ecm_fuel_temp").map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "°C",
+                        accent: (rv("ecm_fuel_temp") ?? 30) > 75 ? RSTheme.warnOrange : .white
+                    )
+                    MetricTile(
+                        title: "MOTOR TORKU",
+                        valueText: rv("ecm_engine_torque").map { String(format: "%.0f", $0) } ?? "—",
+                        unit: "Nm",
+                        accent: RSTheme.rsYellow
+                    )
+                    MetricTile(
+                        title: "TOPLAM ENJ.",
+                        valueText: rv("ecm_fuel_qty").map { String(format: "%.1f", $0) } ?? "—",
+                        unit: "mg/stk"
+                    )
+                    MetricTile(
+                        title: "ANA ENJ.",
+                        valueText: rv("ecm_main_inj_flow").map { String(format: "%.1f", $0) } ?? "—",
+                        unit: "mg/cp"
+                    )
+                    MetricTile(
+                        title: "POST ENJ.",
+                        valueText: rv("ecm_post_inj_flow").map { String(format: "%.1f", $0) } ?? "—",
+                        unit: "mg/cp",
+                        accent: (rv("ecm_post_inj_flow") ?? 0) > 0.5 ? RSTheme.warnOrange : .white
+                    )
+                }
+            }
         }
     }
 
@@ -275,7 +350,7 @@ struct AnalysisView: View {
         RSCard {
             SectionHeaderRow(
                 title: "FBC CANLI YAKIT DENGELEME",
-                icon: "gauge.with.dots.needle.33percent",
+                icon: "dial.medium.fill",
                 accent: RSTheme.accentBlue,
                 trailingText: inj.fbcSpreadMg.map { String(format: "Yayılım: %.2f mg/hub", $0) }
             )
@@ -345,7 +420,7 @@ struct AnalysisView: View {
                         Image(systemName: "info.circle.fill")
                             .font(.caption)
                             .foregroundColor(RSTheme.accentBlue)
-                        Text("EMM (74D) modülünden yanıt alınamadı; sistem voltajı \(bat.batterySourceLabel) üzerinden gösteriliyor.")
+                        Text("Birincil enerji sensörleri yerine sistem voltajı \(bat.batterySourceLabel) üzerinden gösteriliyor.")
                             .font(.caption2)
                             .foregroundColor(RSTheme.textSecondary)
                     }

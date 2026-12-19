@@ -99,7 +99,21 @@ enum TripAIError: LocalizedError {
 }
 
 enum TripAIAdvisor {
-    static let geminiModelName = "gemini-3.5-flash"
+    static let geminiModelName = "gemini-2.5-flash"
+    private static let modelCacheLock = NSLock()
+    private static var cachedResolvedModel: String?
+
+    private static func getCachedModel() -> String? {
+        modelCacheLock.lock()
+        defer { modelCacheLock.unlock() }
+        return cachedResolvedModel
+    }
+
+    private static func setCachedModel(_ name: String) {
+        modelCacheLock.lock()
+        cachedResolvedModel = name
+        modelCacheLock.unlock()
+    }
 
     static func generateLocalAnalysis(for trip: TripSession, fuelPriceTRY: Double) -> LocalTripAIReport {
         let s = trip.summary
@@ -226,6 +240,19 @@ enum TripAIAdvisor {
                     body: String(format: "%@ tepe %.0f °C, soğutma suyu max %.0f °C ile güvenli aralıkta seyretti.", peakLabel, peakT, s.maxCoolantC)
                 ))
             }
+        }
+
+        if s.maxOilC > 125 {
+            score -= 12
+            items.append(TripInsightItem(
+                id: "oil_temp",
+                category: "Motor Yağı",
+                icon: "drop.fill",
+                severity: s.maxOilC > 132 ? .critical : .warning,
+                title: String(format: "Yüksek Motor Yağı Sıcaklığı (%.0f °C)", s.maxOilC),
+                body: String(format: "Sürüşte motor yağı %.1f °C tepe değerine çıktı; uzun yüklenmelerde yağ viskozitesi düşebilir.", s.maxOilC)
+            ))
+            tips.append("Yağ sıcaklığı 125 °C üzerine çıktığında devri düşürüp hava akışıyla soğumasına izin verin.")
         }
 
         if let endHot = hotShutdownTurbine, endHot > 320, s.dpfRegenOccurred || (s.maxTurbineC ?? 0) > 450 {
@@ -370,6 +397,7 @@ enum TripAIAdvisor {
             }
             return "veri yok"
         }()
+        let oilStr = s.maxOilC > 0 ? String(format: "%.1f °C", s.maxOilC) : "veri yok"
         let turbineStr = s.maxTurbineC.map { String(format: "%.0f °C", $0) } ?? "veri yok"
         let exhaustStr = s.maxExhaustC.map { String(format: "%.0f °C", $0) } ?? "veri yok"
         let railStr = s.maxRailBar.map { String(format: "%.0f bar", $0) } ?? "veri yok"
@@ -384,7 +412,7 @@ enum TripAIAdvisor {
         - Mesafe: \(String(format: "%.2f km", s.distanceKm)) | Ort Hız: \(String(format: "%.1f km/h", s.avgSpeedKmh)) | Max Hız: \(String(format: "%.0f km/h", s.maxSpeedKmh))
         - Tüketim & Maliyet: \(String(format: "%.2f L", s.estimatedFuelLiters)) | Ortalama: \(l100Str) | Motorin Fiyatı: \(String(format: "%.2f ₺/L", fuelPriceTRY)) | Toplam Maliyet: \(String(format: "%.2f ₺", costTRY))
         - Motor & Turbo: Max Devir \(String(format: "%.0f rpm", s.maxRPM)) | Max Relatif Boost \(String(format: "%+.2f bar", s.maxBoostRelativeBar)) | Yükte Boost Sapması: \(boostDefStr) | Max Rail: \(railStr)
-        - Sıcaklıklar: Max Hararet \(String(format: "%.1f °C", s.maxCoolantC)) | Max Türbin Giriş \(turbineStr) | Max DPF Egzoz \(exhaustStr)
+        - Sıcaklıklar: Max Hararet \(String(format: "%.1f °C", s.maxCoolantC)) | Max Motor Yağı \(oilStr) | Max Türbin Giriş \(turbineStr) | Max DPF Egzoz \(exhaustStr)
         - DPF Durumu: Rejenerasyon oldu mu? \(s.dpfRegenOccurred ? "EVET" : "HAYIR") | Kurum değişimi: \(sootStr)
         - Akü Min Seyir Voltajı: \(voltStr)
 
@@ -407,15 +435,18 @@ enum TripAIAdvisor {
         }
 
         let prompt = buildPrompt(for: trip, fuelPriceTRY: fuelPriceTRY)
+        let primaryModel = getCachedModel() ?? geminiModelName
         do {
-            let text = try await callGenerateContent(model: geminiModelName, prompt: prompt, apiKey: cleanKey)
-            return (text, geminiModelName)
+            let text = try await callGenerateContent(model: primaryModel, prompt: prompt, apiKey: cleanKey)
+            setCachedModel(primaryModel)
+            return (text, primaryModel)
         } catch TripAIError.httpError(let code, let detail) where shouldFallbackModel(statusCode: code, detail: detail) {
             let fallbackModel = await discoverPreferredFlashModel(apiKey: cleanKey)
-            guard fallbackModel != geminiModelName else {
+            guard fallbackModel != primaryModel else {
                 throw TripAIError.httpError(code, detail)
             }
             let text = try await callGenerateContent(model: fallbackModel, prompt: prompt, apiKey: cleanKey)
+            setCachedModel(fallbackModel)
             return (text, fallbackModel)
         }
     }
@@ -458,14 +489,14 @@ enum TripAIAdvisor {
         switch http.statusCode {
         case 200...299:
             let decoded = try JSONDecoder().decode(GeminiGenerateResponse.self, from: data)
-            let text = decoded.candidates?
-                .first?
-                .content?
-                .parts?
-                .compactMap(\.text)
+            let parts = decoded.candidates?.first?.content?.parts ?? []
+            // Thinking (thought == true) parçalarını filtrele; yalnızca görünür kullanıcı metnini birleştir
+            let visibleParts = parts.filter { $0.thought != true }.compactMap(\.text)
+            let fallbackParts = visibleParts.isEmpty ? parts.compactMap(\.text) : visibleParts
+            let text = fallbackParts
                 .joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let text, !text.isEmpty else {
+            guard !text.isEmpty else {
                 throw TripAIError.emptyCommentary
             }
             return text
@@ -482,8 +513,8 @@ enum TripAIAdvisor {
     }
 
     private static func discoverPreferredFlashModel(apiKey: String) async -> String {
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models") else {
-            return "gemini-flash-latest"
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100") else {
+            return geminiModelName
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -493,10 +524,10 @@ enum TripAIAdvisor {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return "gemini-flash-latest"
+                return geminiModelName
             }
             let list = try JSONDecoder().decode(GeminiModelsListResponse.self, from: data)
-            let excludedTokens = ["tts", "audio", "image", "live", "embedding"]
+            let excludedTokens = ["tts", "audio", "image", "live", "embedding", "vision", "8b"]
             let candidates = (list.models ?? []).compactMap { info -> (name: String, score: Int)? in
                 guard info.supportedGenerationMethods?.contains("generateContent") == true else {
                     return nil
@@ -509,15 +540,18 @@ enum TripAIAdvisor {
                 if excludedTokens.contains(where: { lower.contains($0) }) {
                     return nil
                 }
+                let isPreviewOrExp = lower.contains("preview") || lower.contains("exp")
                 var score = flashVersionScore(lower)
-                if !lower.contains("lite") { score += 50 }
-                if !lower.contains("preview") && !lower.contains("exp") { score += 30 }
-                if lower == "gemini-flash-latest" { score += 20 }
+                // Kararlı GA modelleri her zaman deneysel (-preview / -exp) modellerin önünde tut
+                if !isPreviewOrExp { score += 5000 }
+                if !lower.contains("lite") { score += 150 }
+                if lower == "gemini-2.5-flash" { score += 80 }
+                if lower == "gemini-flash-latest" { score += 40 }
                 return (shortName, score)
             }
-            return candidates.max(by: { $0.score < $1.score })?.name ?? "gemini-flash-latest"
+            return candidates.max(by: { $0.score < $1.score })?.name ?? geminiModelName
         } catch {
-            return "gemini-flash-latest"
+            return geminiModelName
         }
     }
 
@@ -585,6 +619,7 @@ private struct GeminiResponseContent: Decodable {
 
 private struct GeminiResponsePart: Decodable {
     let text: String?
+    let thought: Bool?
 }
 
 private struct GeminiErrorEnvelope: Decodable {

@@ -115,27 +115,34 @@ final class TripRecorder: ObservableObject {
         savedTrips.removeAll { $0.id == trip.id }
     }
 
-    func exportCSVFile(for trip: TripSession) -> URL? {
-        let safeName = "Clio4_\(Int(trip.startedAt.timeIntervalSince1970)).csv"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+    static func writeExportFiles(for trip: TripSession) -> (csv: URL?, json: URL?) {
+        let ts = Int(trip.startedAt.timeIntervalSince1970)
+        let csvURL = FileManager.default.temporaryDirectory.appendingPathComponent("Clio4_\(ts).csv")
+        let jsonURL = FileManager.default.temporaryDirectory.appendingPathComponent("Clio4_\(ts).json")
+        let outCSV: URL?
         do {
-            try trip.toCSV().write(to: url, atomically: true, encoding: .utf8)
-            return url
+            try trip.toCSV().write(to: csvURL, atomically: true, encoding: .utf8)
+            outCSV = csvURL
         } catch {
-            return nil
+            outCSV = nil
         }
+        let outJSON: URL?
+        do {
+            let data = try trip.toJSONData()
+            try data.write(to: jsonURL, options: .atomic)
+            outJSON = jsonURL
+        } catch {
+            outJSON = nil
+        }
+        return (outCSV, outJSON)
+    }
+
+    func exportCSVFile(for trip: TripSession) -> URL? {
+        Self.writeExportFiles(for: trip).csv
     }
 
     func exportJSONFile(for trip: TripSession) -> URL? {
-        let safeName = "Clio4_\(Int(trip.startedAt.timeIntervalSince1970)).json"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
-        do {
-            let data = try trip.toJSONData()
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            return nil
-        }
+        Self.writeExportFiles(for: trip).json
     }
 
     // MARK: - Persistence & Summary
@@ -215,7 +222,8 @@ final class TripRecorder: ObservableObject {
             let curRPM = freshVal("ecm_rpm", at: ts)
 
             if let prevTS = prevTimestamp {
-                let dtSec = min(5.0, max(0.0, ts.timeIntervalSince(prevTS)))
+                // On-demand DTC/Ekspertiz taraması sırasındaki 6-12 sn boşluklarda mesafe ve yakıt entegrasyonunun kırpılmaması için 15 sn tavan
+                let dtSec = min(15.0, max(0.0, ts.timeIntervalSince(prevTS)))
                 let dtHours = dtSec / 3600.0
 
                 if let curSpd = curSpeed {
@@ -257,10 +265,13 @@ final class TripRecorder: ObservableObject {
             prevTimestamp = ts
         }
 
-        let avgSpeed = speeds.isEmpty ? 0 : speeds.reduce(0, +) / Double(speeds.count)
-        if distanceKm == 0, avgSpeed > 0 {
-            distanceKm = (avgSpeed * duration) / 3600.0
+        let sampleMeanSpeed = speeds.isEmpty ? 0 : speeds.reduce(0, +) / Double(speeds.count)
+        if distanceKm == 0, sampleMeanSpeed > 0 {
+            distanceKm = (sampleMeanSpeed * duration) / 3600.0
         }
+        let avgSpeed = (distanceKm > 0 && duration >= 5.0)
+            ? min(250.0, (distanceKm * 3600.0) / duration)
+            : sampleMeanSpeed
 
         let avgL100: Double? = (distanceKm >= 0.2 && fuelLiters > 0)
             ? min(45.0, (fuelLiters * 100.0) / distanceKm)

@@ -5,6 +5,7 @@ enum ISOTPError: Error, Equatable, LocalizedError {
     case busBusyOrError(String)
     case negativeResponse(serviceID: UInt8, nrc: UInt8)
     case unexpectedResponsePrefix(expected: String, got: String)
+    case truncatedMultiFrame(received: Int, expected: Int)
     case malformedFrame(String)
 
     var errorDescription: String? {
@@ -15,6 +16,8 @@ enum ISOTPError: Error, Equatable, LocalizedError {
             return String(format: "UDS ret yanıtı: 7F %02X %02X", sid, nrc)
         case .unexpectedResponsePrefix(let exp, let got):
             return "Beklenmeyen yanıt ön eki (\(exp) yerine \(got))"
+        case .truncatedMultiFrame(let rec, let exp):
+            return "Kesik çoklu CAN çerçevesi (\(rec)/\(exp) byte)"
         case .malformedFrame(let msg):
             return "Bozuk CAN çerçevesi: \(msg)"
         }
@@ -106,8 +109,13 @@ enum ISOTPParser {
             let joinedHex = frameChunks.joined()
 
             var bytes = try hexToBytes(joinedHex)
-            if let len = declaredByteCount, len > 0, bytes.count > len {
-                bytes = Array(bytes.prefix(len))
+            if let len = declaredByteCount, len > 0 {
+                if bytes.count < len {
+                    throw ISOTPError.truncatedMultiFrame(received: bytes.count, expected: len)
+                }
+                if bytes.count > len {
+                    bytes = Array(bytes.prefix(len))
+                }
             }
             return try validateNotNegative(bytes)
         }
@@ -132,8 +140,23 @@ enum ISOTPParser {
             if let first = raw.first, (first & 0xF0) == 0x00, Int(first) < raw.count {
                 return Array(raw.dropFirst().prefix(Int(first)))
             }
+            if raw.count >= 2, (raw[0] & 0xF0) == 0x10 {
+                let expectedLen = ((Int(raw[0] & 0x0F)) << 8) | Int(raw[1])
+                if expectedLen > 7 && raw.count - 2 < expectedLen {
+                    throw ISOTPError.truncatedMultiFrame(received: max(0, raw.count - 2), expected: expectedLen)
+                }
+            }
         }
-        return try hexToBytes(compact)
+        let parsed = try hexToBytes(compact)
+        // Tek satırda kesilmiş ham ISO-TP First Frame (örn. "100B624B35...") kontrolü
+        if parsed.count >= 5, parsed.count <= 8, (parsed[0] & 0xF0) == 0x10,
+           (parsed[2] == 0x62 || parsed[2] == 0x61 || parsed[2] == 0x59) {
+            let expectedLen = ((Int(parsed[0] & 0x0F)) << 8) | Int(parsed[1])
+            if expectedLen > 7 && parsed.count - 2 < expectedLen {
+                throw ISOTPError.truncatedMultiFrame(received: parsed.count - 2, expected: expectedLen)
+            }
+        }
+        return parsed
     }
 
     private static func isResponsePendingFrame(_ bytes: [UInt8]) -> Bool {
@@ -223,6 +246,11 @@ enum ISOTPParser {
             let mid = payload[i + 1]
             let sub = payload[i + 2]
             let statusRaw = payload[i + 3]
+            // Yalnızca hazırlık (testNotCompleted 0x10 / 0x40) biti olan arızasız kayıtları ele (PyREN 1902AF standardı)
+            if (statusRaw & DTCStatusFlags.activeFaultMask) == 0 {
+                i += 4
+                continue
+            }
             let code = DTCDictionary.decodeUDSCode(high: hi, mid: mid)
             let (desc, sev) = DTCDictionary.describe(code: code, subtypeByte: sub, ecu: ecu)
             let flags = DTCStatusFlags(rawValue: statusRaw)
@@ -250,9 +278,15 @@ enum ISOTPParser {
             throw ISOTPError.unexpectedResponsePrefix(expected: String(format: "%02X", expectedSID), got: bytes.prefix(1).map { String(format: "%02X", $0) }.joined())
         }
         var payload = Array(bytes[(sidIdx + 1)...])
-        // Bazı ECU'larda ilk byte DTC sayısıdır (tek uzunlukta veya 2 byte çiftleri öncesi)
+        // ISO 15765-4 CAN Mod 03/07 yanıtlarında ilk byte DTC adedidir; tek uzunlukta veya 0x00 CAN dolgulu çift uzunlukta temizle
         if payload.count % 2 == 1 {
             payload.removeFirst()
+        } else if payload.count >= 4,
+                  let declaredCount = payload.first.map({ Int($0) }),
+                  declaredCount > 0,
+                  1 + (declaredCount * 2) < payload.count,
+                  payload[(1 + declaredCount * 2)...].allSatisfy({ $0 == 0x00 }) {
+            payload = Array(payload[1..<(1 + declaredCount * 2)])
         }
         var entries: [DTCEntry] = []
         var i = 0

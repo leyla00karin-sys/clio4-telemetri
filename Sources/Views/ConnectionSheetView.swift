@@ -8,7 +8,7 @@ struct ConnectionSheetView: View {
     @State private var apiKeyFeedback: String?
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     currentStatusCard

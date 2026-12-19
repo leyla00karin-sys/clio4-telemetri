@@ -10,6 +10,7 @@ workflows:
     scripts:
       - name: Install XcodeGen and Generate Project
         script: |
+          python3 scripts/verify_project.py
           if ! command -v xcodegen >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi

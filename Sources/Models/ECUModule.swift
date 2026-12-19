@@ -85,15 +85,15 @@ enum ECUModule: String, CaseIterable, Identifiable, Codable {
 
     var symbolName: String {
         switch self {
-        case .ecm: return "engine.combustion"
-        case .cluster: return "gauge.with.dots.needle.67percent"
+        case .ecm: return "gearshape.2.fill"
+        case .cluster: return "speedometer"
         case .bcm: return "car.side"
         case .emm: return "battery.100.bolt"
-        case .abs: return "circle.dotted.and.circle"
+        case .abs: return "circle.circle"
         case .eps: return "steeringwheel"
         case .park: return "sensor.tag.radiowaves.forward"
         case .caman: return "snowflake"
-        case .hfm: return "key.radiowaves.forward"
+        case .hfm: return "key.fill"
         case .airbag: return "shield.lefthalf.filled"
         case .medianav: return "antenna.radiowaves.left.and.right"
         }

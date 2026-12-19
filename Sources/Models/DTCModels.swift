@@ -9,7 +9,15 @@ struct DTCStatusFlags: OptionSet, Hashable, Codable {
     static let confirmed = DTCStatusFlags(rawValue: 1 << 3)
     static let testNotCompletedSinceClear = DTCStatusFlags(rawValue: 1 << 4)
     static let testFailedSinceClear = DTCStatusFlags(rawValue: 1 << 5)
+    static let testNotCompletedThisCycle = DTCStatusFlags(rawValue: 1 << 6)
     static let warningIndicator = DTCStatusFlags(rawValue: 1 << 7)
+
+    /// PyREN CLIP (`1902AF`) gerçek arıza maskesi: `testNotCompleted` hazırlık bitlerini (`0x10` ve `0x40`) dışlar
+    static let activeFaultMask: UInt8 = 0xAF
+
+    var hasActualFault: Bool {
+        (rawValue & Self.activeFaultMask) != 0
+    }
 
     var labelsTR: [String] {
         var tags: [String] = []
@@ -17,7 +25,7 @@ struct DTCStatusFlags: OptionSet, Hashable, Codable {
         if contains(.confirmed) { tags.append("Onaylı") }
         if contains(.pending) { tags.append("Bekleyen") }
         if contains(.warningIndicator) { tags.append("Arıza Lambası") }
-        if tags.isEmpty && rawValue != 0 {
+        if tags.isEmpty && hasActualFault {
             tags.append("Geçmiş Kayıt")
         }
         return tags
@@ -75,11 +83,38 @@ struct DTCEntry: Identifiable, Hashable, Codable {
     }
 }
 
+enum ECUDTCScanState: String, Codable, Hashable, Sendable {
+    case clean
+    case faultsFound
+    case noResponse
+    case unsupported
+    case error
+}
+
 struct ECUDTCReport: Identifiable, Hashable {
     let ecu: ECUModule
     let entries: [DTCEntry]
     let statusNote: String
     let scannedAt: Date
+    let scanState: ECUDTCScanState
+
+    init(
+        ecu: ECUModule,
+        entries: [DTCEntry],
+        statusNote: String,
+        scannedAt: Date,
+        scanState: ECUDTCScanState? = nil
+    ) {
+        self.ecu = ecu
+        self.entries = entries
+        self.statusNote = statusNote
+        self.scannedAt = scannedAt
+        if let scanState {
+            self.scanState = scanState
+        } else {
+            self.scanState = entries.isEmpty ? .clean : .faultsFound
+        }
+    }
 
     var id: String { ecu.rawValue }
 }

@@ -27,7 +27,7 @@ enum AppTab: Int, CaseIterable, Identifiable {
         switch self {
         case .cockpit: return "speedometer"
         case .analysis: return "waveform.path.ecg"
-        case .vehicle: return "car.front.waves.up"
+        case .vehicle: return "car.fill"
         case .charts: return "chart.xyaxis.line"
         case .sensors: return "list.bullet.rectangle.portrait"
         }
@@ -38,7 +38,7 @@ enum AnalysisSection: String, CaseIterable, Identifiable {
     case overview = "Özet"
     case dpf = "DPF"
     case injectors = "Enjektör"
-    case battery = "Akü/EMM"
+    case battery = "Akü & Şarj"
 
     var id: String { rawValue }
 }
@@ -101,9 +101,20 @@ enum ConnectionState: Equatable {
 
 @MainActor
 final class TelemetryStore: ObservableObject {
-    @Published var selectedTab: AppTab = .cockpit
-    @Published var analysisSection: AnalysisSection = .overview
-    @Published var vehicleSection: VehicleSection = .park
+    @Published var selectedTab: AppTab = .cockpit {
+        didSet {
+            extraTabInterleaveCursor = 0
+            if selectedTab != .sensors {
+                watchedSensorID = nil
+            }
+        }
+    }
+    @Published var analysisSection: AnalysisSection = .overview {
+        didSet { extraTabInterleaveCursor = 0 }
+    }
+    @Published var vehicleSection: VehicleSection = .park {
+        didSet { extraTabInterleaveCursor = 0 }
+    }
 
     @Published private(set) var connectionState: ConnectionState = .disconnected
     @Published private(set) var readings: [String: SensorReading] = [:]
@@ -120,7 +131,7 @@ final class TelemetryStore: ObservableObject {
     }
     @Published var demoScenario: DemoScenario = .normalDriving {
         didSet {
-            simTransport?.scenario = demoScenario
+            simTransport?.applyScenario(demoScenario)
             if case .connectedDemo = connectionState {
                 connectionState = .connectedDemo(demoScenario)
             }
@@ -176,7 +187,7 @@ final class TelemetryStore: ObservableObject {
 
     @Published var watchedSensorID: String?
     @Published var selectedChartSensorIDs: [String] = [
-        "ecm_rpm", "ecm_boost_abs", "ecm_rail_press", "ecm_dpf_temp"
+        "ecm_boost_abs", "ecm_boost_target", "ecm_rail_press"
     ]
 
     // On-demand Ekspertiz, DTC & ECU Kimlik
@@ -198,13 +209,29 @@ final class TelemetryStore: ObservableObject {
     private var session: ELM327Session?
     private var pollingTask: Task<Void, Never>?
     private var recordingTask: Task<Void, Never>?
-    private var identityScanTask: Task<Void, Never>?
+    private var onDemandScanTask: Task<Void, Never>?
     private var autoConnectTask: Task<Void, Never>?
     private var wasRegenActive: Bool = false
     private var extraTabInterleaveCursor: Int = 0
     private var cancellables = Set<AnyCancellable>()
 
     private let maxHistoryPoints = 180
+
+    private func clearVolatileSessionData() {
+        readings.removeAll()
+        history.removeAll()
+        analysis = TelemetryAnalyzer.analyze(readings: [:])
+        obdLogs.removeAll()
+        dtcReports.removeAll()
+        ecuIdentityRecords.removeAll()
+        lastExpertiseScanDate = nil
+        lastECUIdentityScanDate = nil
+        wasRegenActive = false
+        extraTabInterleaveCursor = 0
+        pollCycleMs = 0
+        pollRateHz = 0.0
+        skippedECUCount = 0
+    }
 
     func isReadingStale(_ sensorID: String, maxAge: TimeInterval = 8.0) -> Bool {
         guard let reading = readings[sensorID] else { return false }
@@ -243,11 +270,16 @@ final class TelemetryStore: ObservableObject {
             guard !Task.isCancelled else { return }
 
             let targetName = Self.preferredBLEDeviceName
+            var failedStaleID: UUID?
             if let existing = self.bleTransport.discoveredDevices.first(where: {
                 $0.name.localizedCaseInsensitiveContains(targetName)
             }) {
-                await self.performBLEConnect(to: existing)
-                return
+                // Önbellekteki cihazla tek hızlı deneme yap; bayatsa anında taze BLE taramasına düş
+                if await self.performBLEConnect(to: existing, maxAttempts: 1) {
+                    return
+                }
+                failedStaleID = existing.id
+                guard !Task.isCancelled else { return }
             }
 
             self.connectionState = .connecting("\(targetName) aranıyor...")
@@ -256,10 +288,12 @@ final class TelemetryStore: ObservableObject {
             let deadline = Date().addingTimeInterval(timeout)
             while !Task.isCancelled && Date() < deadline {
                 if let match = self.bleTransport.discoveredDevices.first(where: {
+                    $0.name.localizedCaseInsensitiveContains(targetName) && $0.id != failedStaleID
+                }) ?? (Date().addingTimeInterval(timeout * 0.5) < deadline ? nil : self.bleTransport.discoveredDevices.first(where: {
                     $0.name.localizedCaseInsensitiveContains(targetName)
-                }) {
+                })) {
                     self.bleTransport.stopScan()
-                    await self.performBLEConnect(to: match)
+                    _ = await self.performBLEConnect(to: match, maxAttempts: 2)
                     return
                 }
                 try? await Task.sleep(nanoseconds: 150_000_000)
@@ -281,12 +315,13 @@ final class TelemetryStore: ObservableObject {
         }
     }
 
-    private func performBLEConnect(to device: DiscoveredBLEDevice, maxAttempts: Int = 3) async {
+    @discardableResult
+    private func performBLEConnect(to device: DiscoveredBLEDevice, maxAttempts: Int = 3) async -> Bool {
         var lastError: Error?
         let attempts = max(1, maxAttempts)
 
         for attempt in 1...attempts {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             let statusLabel = attempt > 1 ? "\(device.name) (\(attempt)/\(attempts))" : device.name
             connectionState = .connecting(statusLabel)
 
@@ -294,6 +329,7 @@ final class TelemetryStore: ObservableObject {
                 try await bleTransport.connect(to: device.id)
                 let newSession = ELM327Session(transport: bleTransport)
                 try await newSession.initializeAdapter()
+                clearVolatileSessionData()
                 self.session = newSession
                 self.isELMConnected = true
 
@@ -308,7 +344,7 @@ final class TelemetryStore: ObservableObject {
                     tripRecorder.startRecording(isDemo: false)
                     startRecordingTimer()
                 }
-                return
+                return true
             } catch {
                 lastError = error
                 self.isELMConnected = false
@@ -322,16 +358,18 @@ final class TelemetryStore: ObservableObject {
 
         self.connectionState = .error(lastError?.localizedDescription ?? "Adaptör bağlantısı kurulamadı")
         updateIdleTimer()
+        return false
     }
 
     func startDemoMode(scenario: DemoScenario? = nil) {
         Task {
             await disconnect()
+            clearVolatileSessionData()
             if let scenario {
                 self.demoScenario = scenario
             }
             let sim = SimulatedELM327Transport()
-            sim.scenario = self.demoScenario
+            sim.applyScenario(self.demoScenario)
             self.simTransport = sim
             let newSession = ELM327Session(transport: sim)
             do {
@@ -356,12 +394,19 @@ final class TelemetryStore: ObservableObject {
             autoConnectTask = nil
         }
         bleTransport.stopScan()
-        identityScanTask?.cancel()
-        identityScanTask = nil
+        let prevOnDemand = onDemandScanTask
+        prevOnDemand?.cancel()
+        onDemandScanTask = nil
+        await prevOnDemand?.value
+        isScanningExpertise = false
+        isScanningDTCs = false
+        dtcScanProgressText = ""
         isScanningECUIdentities = false
         ecuIdentityProgressText = ""
-        pollingTask?.cancel()
+        let prevPolling = pollingTask
+        prevPolling?.cancel()
         pollingTask = nil
+        await prevPolling?.value
         stopRecordingTimer()
         if tripRecorder.isRecording {
             if let finished = tripRecorder.stopRecording(fuelPriceTRY: fuelPricePerLiterTRY) {
@@ -385,8 +430,11 @@ final class TelemetryStore: ObservableObject {
 
     private func handleUnexpectedBLEDisconnect() {
         if case .connectedBLE = connectionState {
-            identityScanTask?.cancel()
-            identityScanTask = nil
+            onDemandScanTask?.cancel()
+            onDemandScanTask = nil
+            isScanningExpertise = false
+            isScanningDTCs = false
+            dtcScanProgressText = ""
             isScanningECUIdentities = false
             ecuIdentityProgressText = ""
             pollingTask?.cancel()
@@ -473,83 +521,149 @@ final class TelemetryStore: ObservableObject {
         recordingTask = nil
     }
 
-    // MARK: - On-Demand Taramalar
+    // MARK: - On-Demand Taramalar (Ortak İptal Edilebilir Görev & Oturum Kimlik Korumalı)
+
+    private var isAnyOnDemandScanActive: Bool {
+        isScanningExpertise || isScanningDTCs || isScanningECUIdentities
+    }
 
     func runExpertiseScan() {
-        guard let session, connectionState.isConnected, !isScanningExpertise else { return }
-        isScanningExpertise = true
-        Task {
-            let ids = SensorCatalog.allSensors
-                .filter { $0.category == .expertise || $0.id.hasPrefix("ecm_dpf_int_") || $0.id == "ecm_total_starts" || $0.id == "ecm_dpf_regen_ok_cnt" || $0.id == "ecm_dpf_regen_fail_cnt" || $0.id == "emm_total_starts" || $0.id == "emm_normal_starts" || $0.id == "emm_ss_starts" }
-                .map(\.id)
-            let groups = SensorCatalog.pollGroups(for: ids)
-            for group in groups {
-                let batch = await session.pollGroup(group, bypassCooldown: true)
-                applyReadings(batch)
-            }
-            self.lastExpertiseScanDate = Date()
-            self.isScanningExpertise = false
-        }
-    }
-
-    func runDTCScan() {
-        guard let session, connectionState.isConnected, !isScanningDTCs else { return }
-        isScanningDTCs = true
-        dtcScanProgressText = "Tarama başlatılıyor..."
-        Task {
-            let reports = await session.scanAllDTCs { ecu, idx, total in
-                Task { @MainActor [weak self] in
-                    self?.dtcScanProgressText = "\(ecu.shortName) okunuyor (\(idx)/\(total))..."
-                }
-            }
-            self.dtcReports = reports
-            self.isScanningDTCs = false
-            self.dtcScanProgressText = ""
-            self.obdLogs = await session.recentLogs()
-        }
-    }
-
-    func scanECUIdentities() {
-        guard let session,
+        guard let activeSession = session,
               connectionState.isConnected,
-              !isScanningECUIdentities,
-              !isScanningDTCs,
-              !isScanningExpertise else { return }
+              !isAnyOnDemandScanActive else { return }
 
-        isScanningECUIdentities = true
-        ecuIdentityProgressText = "Kimlik taraması başlatılıyor..."
-
-        identityScanTask?.cancel()
-        identityScanTask = Task { [weak self] in
+        isScanningExpertise = true
+        onDemandScanTask?.cancel()
+        let taskID = UUID()
+        onDemandScanTask = Task { [weak self] in
             guard let self else { return }
 
-            // Canlı polling döngüsünü temizce duraklat (ELM327 actor reentrancy / CAN başlık çakışmasını önler)
             let previousPolling = self.pollingTask
             previousPolling?.cancel()
             self.pollingTask = nil
             await previousPolling?.value
 
             defer {
-                self.isScanningECUIdentities = false
-                self.ecuIdentityProgressText = ""
-                self.identityScanTask = nil
-                if self.connectionState.isConnected && self.pollingTask == nil {
-                    self.startPollingLoop()
+                if self.session === activeSession {
+                    self.isScanningExpertise = false
+                    if self.connectionState.isConnected && self.pollingTask == nil {
+                        self.startPollingLoop()
+                    }
+                }
+                _ = taskID
+            }
+
+            guard !Task.isCancelled, self.session === activeSession, self.connectionState.isConnected else { return }
+
+            let ids = SensorCatalog.allSensors
+                .filter {
+                    $0.category == .expertise
+                        || $0.id.hasPrefix("ecm_dpf_int_")
+                        || $0.id == "ecm_total_starts"
+                        || $0.id == "ecm_dpf_regen_ok_cnt"
+                        || $0.id == "ecm_dpf_regen_fail_cnt"
+                        || $0.id == "ecm_water_in_diesel"
+                        || $0.id == "cluster_brake_fluid_min"
+                        || $0.id == "emm_total_starts"
+                        || $0.id == "emm_normal_starts"
+                        || $0.id == "emm_ss_starts"
+                }
+                .map(\.id)
+            let groups = SensorCatalog.pollGroups(for: ids)
+            for group in groups {
+                guard !Task.isCancelled, self.session === activeSession else { return }
+                let batch = await activeSession.pollGroup(group, bypassCooldown: true)
+                guard !Task.isCancelled, self.session === activeSession else { return }
+                if !batch.isEmpty {
+                    self.applyReadings(batch)
+                }
+            }
+            guard !Task.isCancelled, self.session === activeSession else { return }
+            self.lastExpertiseScanDate = Date()
+            self.obdLogs = await activeSession.recentLogs()
+        }
+    }
+
+    func runDTCScan() {
+        guard let activeSession = session,
+              connectionState.isConnected,
+              !isAnyOnDemandScanActive else { return }
+
+        isScanningDTCs = true
+        dtcScanProgressText = "Tarama başlatılıyor..."
+        onDemandScanTask?.cancel()
+        onDemandScanTask = Task { [weak self] in
+            guard let self else { return }
+
+            let previousPolling = self.pollingTask
+            previousPolling?.cancel()
+            self.pollingTask = nil
+            await previousPolling?.value
+
+            defer {
+                if self.session === activeSession {
+                    self.isScanningDTCs = false
+                    self.dtcScanProgressText = ""
+                    if self.connectionState.isConnected && self.pollingTask == nil {
+                        self.startPollingLoop()
+                    }
                 }
             }
 
-            guard !Task.isCancelled, self.connectionState.isConnected else { return }
+            guard !Task.isCancelled, self.session === activeSession, self.connectionState.isConnected else { return }
 
-            let records = await session.scanAllECUIdentities { ecu, idx, total in
+            let reports = await activeSession.scanAllDTCs { ecu, idx, total in
                 Task { @MainActor [weak self] in
-                    self?.ecuIdentityProgressText = "\(ecu.shortName) kimliği okunuyor (\(idx)/\(total))..."
+                    guard let self, self.session === activeSession, self.isScanningDTCs else { return }
+                    self.dtcScanProgressText = "\(ecu.shortName) okunuyor (\(idx)/\(total))..."
                 }
             }
 
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.session === activeSession else { return }
+            self.dtcReports = reports
+            self.obdLogs = await activeSession.recentLogs()
+        }
+    }
+
+    func scanECUIdentities() {
+        guard let activeSession = session,
+              connectionState.isConnected,
+              !isAnyOnDemandScanActive else { return }
+
+        isScanningECUIdentities = true
+        ecuIdentityProgressText = "Kimlik taraması başlatılıyor..."
+        onDemandScanTask?.cancel()
+        onDemandScanTask = Task { [weak self] in
+            guard let self else { return }
+
+            let previousPolling = self.pollingTask
+            previousPolling?.cancel()
+            self.pollingTask = nil
+            await previousPolling?.value
+
+            defer {
+                if self.session === activeSession {
+                    self.isScanningECUIdentities = false
+                    self.ecuIdentityProgressText = ""
+                    if self.connectionState.isConnected && self.pollingTask == nil {
+                        self.startPollingLoop()
+                    }
+                }
+            }
+
+            guard !Task.isCancelled, self.session === activeSession, self.connectionState.isConnected else { return }
+
+            let records = await activeSession.scanAllECUIdentities { ecu, idx, total in
+                Task { @MainActor [weak self] in
+                    guard let self, self.session === activeSession, self.isScanningECUIdentities else { return }
+                    self.ecuIdentityProgressText = "\(ecu.shortName) kimliği okunuyor (\(idx)/\(total))..."
+                }
+            }
+
+            guard !Task.isCancelled, self.session === activeSession else { return }
             self.ecuIdentityRecords = records
             self.lastECUIdentityScanDate = Date()
-            self.obdLogs = await session.recentLogs()
+            self.obdLogs = await activeSession.recentLogs()
         }
     }
 
@@ -612,9 +726,15 @@ final class TelemetryStore: ObservableObject {
                     self.applyReadings(batch)
                 }
 
-                let elapsedSec = max(0.001, Date().timeIntervalSince(cycleStart))
-                self.pollCycleMs = Int((elapsedSec * 1000.0).rounded())
-                self.pollRateHz = 1.0 / elapsedSec
+                let txCount = await session.lastCycleTransmittedCount()
+                if txCount > 0 {
+                    let elapsedSec = max(0.001, Date().timeIntervalSince(cycleStart))
+                    self.pollCycleMs = Int((elapsedSec * 1000.0).rounded())
+                    self.pollRateHz = 1.0 / elapsedSec
+                } else {
+                    self.pollCycleMs = 0
+                    self.pollRateHz = 0.0
+                }
                 self.skippedECUCount = await session.activeCooldownECUCount()
                 let commOK = await session.ecuCommunicationEstablished()
                 if self.isECUConnected != commOK {
@@ -647,16 +767,19 @@ final class TelemetryStore: ObservableObject {
             if selectedTab == .cockpit {
                 appendCockpitAuxIDs(&targetIDs, cycleIndex: cycleIndex)
             } else {
-                // Aktif sekmeye özel ek sensörleri BLE hattını boğmadan araya serpiştir (3'lü dilimleme)
+                // Aktif sekmeye özel ek sensörleri tekil ID yerine PID grubu (`SensorPollGroup`) bazında dilimle!
+                // Böylece tek CAN mesajından çözülen çoklu sensörler (222037 Park Radarı 4 sensör, 22255A 10 DPF aralığı) parçalanmaz.
                 let alreadyQueued = Set(targetIDs)
                 let extraIDs = tabSpecificSensorIDs(cycleIndex: cycleIndex).filter { !alreadyQueued.contains($0) }
-                if !extraIDs.isEmpty {
-                    let sliceLimit = min(3, extraIDs.count)
-                    let start = extraTabInterleaveCursor % extraIDs.count
-                    for offset in 0..<sliceLimit {
-                        targetIDs.append(extraIDs[(start + offset) % extraIDs.count])
+                let extraGroups = SensorCatalog.pollGroups(for: extraIDs)
+                if !extraGroups.isEmpty {
+                    let groupSliceLimit = min(3, extraGroups.count)
+                    let start = extraTabInterleaveCursor % extraGroups.count
+                    for offset in 0..<groupSliceLimit {
+                        let grp = extraGroups[(start + offset) % extraGroups.count]
+                        targetIDs.append(contentsOf: grp.sensors.map(\.id))
                     }
-                    extraTabInterleaveCursor = (start + sliceLimit) % extraIDs.count
+                    extraTabInterleaveCursor = (start + groupSliceLimit) % extraGroups.count
                 }
             }
         } else {
@@ -703,13 +826,15 @@ final class TelemetryStore: ObservableObject {
                     "ecm_dpf_soot", "ecm_dpf_temp", "ecm_dpf_diff_press", "ecm_comb_mode", "ecm_dpf_state",
                     "ecm_oil_dilution", "ecm_zfc_1", "ecm_zfc_2", "ecm_zfc_3", "ecm_zfc_4",
                     "ecm_inj_bal_1", "ecm_inj_bal_2", "ecm_inj_bal_3", "ecm_inj_bal_4",
-                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_turbine_temp", "ecm_batt_voltage", "ecm_batt_soc",
-                    "ecm_egr_pos", "ecm_vnt_duty"
+                    "ecm_coolant_temp", "ecm_oil_temp", "ecm_turbine_temp", "ecm_batt_voltage", "ecm_batt_soc"
                 ])
                 if cycleIndex % 2 == 0 {
                     ids.append(contentsOf: [
                         "bcm_voltage", "bcm_soc", "bcm_batt_current", "bcm_alt_load", "bcm_crank_min_v", "bcm_sof_status"
                     ])
+                }
+                if cycleIndex % 8 == 0 {
+                    ids.append(contentsOf: ["ecm_water_in_diesel", "cluster_brake_fluid_min"])
                 }
             case .dpf:
                 ids.append(contentsOf: [
@@ -747,9 +872,10 @@ final class TelemetryStore: ObservableObject {
         case .vehicle:
             switch vehicleSection {
             case .park:
+                // Ph2'de 74D (emm_reverse_sw) zaman aşımı yaratmaması için geri vites durumu 7E0 ecm_gear üzerinden okunur
                 ids.append(contentsOf: [
                     "park_closest", "park_sd", "park_si", "park_sgi", "park_sgd",
-                    "emm_reverse_sw", "cluster_handbrake"
+                    "ecm_gear", "cluster_handbrake"
                 ])
             case .climateWinter:
                 ids.append(contentsOf: [

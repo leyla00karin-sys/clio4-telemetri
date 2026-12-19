@@ -35,6 +35,13 @@ struct ChartsAndTripsView: View {
             .padding(.vertical, 10)
         }
         .background(RSTheme.bgPrimary)
+        .onAppear {
+            if let matching = ChartPreset.allCases.first(where: { $0.sensorIDs == store.selectedChartSensorIDs }) {
+                selectedPreset = matching
+            } else {
+                store.selectedChartSensorIDs = selectedPreset.sensorIDs
+            }
+        }
         .onChange(of: selectedPreset) { preset in
             store.selectedChartSensorIDs = preset.sensorIDs
         }
@@ -150,6 +157,9 @@ struct ChartsAndTripsView: View {
                     Button {
                         selectedTripForDetail = trip
                     } label: {
+                        let recordedCost = trip.summary.estimatedCostTRY > 0
+                            ? trip.summary.estimatedCostTRY
+                            : (trip.summary.estimatedFuelLiters * (trip.summary.fuelPricePerLiterTRY > 0 ? trip.summary.fuelPricePerLiterTRY : store.fuelPricePerLiterTRY))
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(trip.title)
@@ -159,7 +169,7 @@ struct ChartsAndTripsView: View {
                                     format: "%.1f km · %@ · %.2f ₺ · %@",
                                     trip.summary.distanceKm,
                                     trip.summary.avgLPer100Km.map { String(format: "%.1f L/100", $0) } ?? String(format: "%.2f L", trip.summary.estimatedFuelLiters),
-                                    trip.summary.estimatedFuelLiters * store.fuelPricePerLiterTRY,
+                                    recordedCost,
                                     trip.formattedDuration
                                 ))
                                 .font(.caption2.monospacedDigit())
