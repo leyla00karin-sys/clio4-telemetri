@@ -32,10 +32,11 @@ enum RSTheme {
 
 struct RSCard<Content: View>: View {
     var padding: CGFloat = 14
+    var spacing: CGFloat = 10
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: spacing) {
             content()
         }
         .padding(padding)
@@ -82,17 +83,18 @@ struct MetricTile: View {
     var accent: Color = RSTheme.textPrimary
     var subtitle: String? = nil
     var isStale: Bool = false
+    var compact: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
             Text(title)
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(RSTheme.textSecondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.75)
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 Text(valueText)
-                    .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(.system(size: compact ? 17 : 20, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundColor(accent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -110,10 +112,10 @@ struct MetricTile: View {
                     .minimumScaleFactor(0.8)
             }
         }
-        .padding(10)
+        .padding(compact ? EdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 8) : EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
                 .fill(RSTheme.bgElevated)
         )
         .opacity(isStale ? 0.55 : 1.0)
@@ -151,6 +153,8 @@ struct ArcGaugeView: View {
     var accent: Color = RSTheme.rsYellow
     var redlineFraction: Double? = nil
     var isStale: Bool = false
+    var lineWidth: CGFloat = 12
+    var valueFontSize: CGFloat = 28
 
     private var progress: Double {
         guard maxValue > minValue else { return 0 }
@@ -161,13 +165,13 @@ struct ArcGaugeView: View {
         ZStack {
             Circle()
                 .trim(from: 0.14, to: 0.86)
-                .stroke(RSTheme.bgElevated, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                .stroke(RSTheme.bgElevated, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(90))
 
             if let red = redlineFraction {
                 Circle()
                     .trim(from: 0.14 + (0.72 * red), to: 0.86)
-                    .stroke(RSTheme.dangerRed.opacity(0.32), style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                    .stroke(RSTheme.dangerRed.opacity(0.32), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(90))
             }
 
@@ -175,25 +179,25 @@ struct ArcGaugeView: View {
                 .trim(from: 0.14, to: 0.14 + (0.72 * progress))
                 .stroke(
                     (redlineFraction != nil && progress >= (redlineFraction ?? 1.0)) ? RSTheme.dangerRed : accent,
-                    style: StrokeStyle(lineWidth: 12, lineCap: .round)
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(90))
                 .animation(.easeOut(duration: 0.18), value: progress)
 
-            VStack(spacing: 2) {
+            VStack(spacing: 1) {
                 Text(title)
-                    .font(.caption2.weight(.bold))
+                    .font(.system(size: valueFontSize <= 22 ? 9 : 11, weight: .bold))
                     .foregroundColor(RSTheme.textSecondary)
                 Text(formattedValue)
-                    .font(.system(size: 28, weight: .heavy, design: .rounded).monospacedDigit())
+                    .font(.system(size: valueFontSize, weight: .heavy, design: .rounded).monospacedDigit())
                     .foregroundColor(.white)
                     .minimumScaleFactor(0.7)
                     .lineLimit(1)
                 Text(unit)
-                    .font(.caption2.weight(.semibold))
+                    .font(.system(size: valueFontSize <= 22 ? 9 : 11, weight: .semibold))
                     .foregroundColor(RSTheme.textMuted)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, valueFontSize <= 22 ? 8 : 12)
         }
         .aspectRatio(1, contentMode: .fit)
         .opacity(isStale ? 0.55 : 1.0)
