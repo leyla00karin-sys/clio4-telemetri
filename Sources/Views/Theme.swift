@@ -94,7 +94,7 @@ struct MetricTile: View {
                 .minimumScaleFactor(0.75)
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 Text(valueText)
-                    .font(.system(size: compact ? 17 : 20, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(.system(size: compact ? 19 : 20, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundColor(accent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -112,8 +112,8 @@ struct MetricTile: View {
                     .minimumScaleFactor(0.8)
             }
         }
-        .padding(compact ? EdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 8) : EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(compact ? EdgeInsets(top: 8, leading: 9, bottom: 8, trailing: 9) : EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
                 .fill(RSTheme.bgElevated)
