@@ -84,6 +84,7 @@ struct MetricTile: View {
     var subtitle: String? = nil
     var isStale: Bool = false
     var compact: Bool = false
+    var valueFontSize: CGFloat? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 2 : 4) {
@@ -94,7 +95,7 @@ struct MetricTile: View {
                 .minimumScaleFactor(0.75)
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 Text(valueText)
-                    .font(.system(size: compact ? 19 : 20, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(.system(size: valueFontSize ?? (compact ? 19 : 20), weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundColor(accent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
