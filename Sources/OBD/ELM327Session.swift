@@ -29,6 +29,7 @@ actor ELM327Session {
     private var learnedDIDLengths: [String: Int] = [:]
     private var failedMultiDIDBatches: Set<String> = []
     private var multiDIDFailureCountByECU: [ECUModule: Int] = [:]
+    private var multiDIDVerifiedECUs: Set<ECUModule> = []
     private var multiDIDDisabledECUs: Set<ECUModule> = []
     private var consecutiveNoDataCount: Int = 0
     private(set) var hasECUCommunication: Bool = false
@@ -129,6 +130,7 @@ actor ELM327Session {
         learnedDIDLengths.removeAll()
         failedMultiDIDBatches.removeAll()
         multiDIDFailureCountByECU.removeAll()
+        multiDIDVerifiedECUs.removeAll()
         multiDIDDisabledECUs.removeAll()
         consecutiveNoDataCount = 0
         hasECUCommunication = false
@@ -137,6 +139,7 @@ actor ELM327Session {
         resetBackoff()
 
         // PyREN + Car Scanner Pro CAN 500 kbps (ISO 15765-4) optimize başlangıç dizisi
+        // ATAT2 (agresif adaptif zamanlama) + ATST19 (100 ms tavan): Vgate iCar Pro 2S gibi hızlı adaptörlerde gecikmeyi düşürür.
         // ATFCSD300000 ve ATAL tek sefer gönderilir; ECU geçişlerinde gereksiz ATFCSM0/1 trafiği yapılmaz.
         let initCommands: [(String, TimeInterval)] = [
             ("ATZ", 2.5),
@@ -146,8 +149,8 @@ actor ELM327Session {
             ("ATH0", 1.2),
             ("ATAL", 1.2),
             ("ATSP6", 1.2),
-            ("ATAT1", 1.2),
-            ("ATST32", 1.2),
+            ("ATAT2", 1.2),
+            ("ATST19", 1.2),
             ("ATCAF1", 1.2),
             ("ATFCSD300000", 1.2)
         ]
@@ -318,7 +321,7 @@ actor ELM327Session {
                 let retryRaw = try await sendGuardedLocked(baseCmd, timeout: 1.6)
                 payloadsByDID = try ISOTPParser.extractMultiDIDPayloads(didsWithLengths: spec, from: retryRaw)
             } catch ISOTPError.malformedFrame where canHintFrames {
-                useMultiFrameCountHint = false
+                // Global çerçeve ipucunu kapatma: tekil bir bozuk/kısa paket yüzünden tüm oturumu yavaşlatma
                 let retryRaw = try await sendGuardedLocked(baseCmd, timeout: 1.6)
                 payloadsByDID = try ISOTPParser.extractMultiDIDPayloads(didsWithLengths: spec, from: retryRaw)
             }
@@ -339,6 +342,7 @@ actor ELM327Session {
                 recordSuccess(for: item.group)
                 batchReadings.append(contentsOf: evalResult.readings)
             }
+            multiDIDVerifiedECUs.insert(ecu)
             multiDIDFailureCountByECU[ecu] = 0
             return batchReadings
         } catch {
@@ -349,6 +353,11 @@ actor ELM327Session {
 
     private func markMultiDIDBatchFailedLocked(batchKey: String, ecu: ECUModule) {
         failedMultiDIDBatches.insert(batchKey)
+        // Bu ECU'da çoklu-DID daha önce doğrulandıysa (örn. ECM Kokpit paketleri),
+        // başka bir sekmedeki uyumsuz DID kombinasyonu yüzünden tüm ECU'nun çoklu-DID desteğini kapatma.
+        if multiDIDVerifiedECUs.contains(ecu) {
+            return
+        }
         let count = (multiDIDFailureCountByECU[ecu] ?? 0) + 1
         multiDIDFailureCountByECU[ecu] = count
         if count >= 2 {
@@ -396,7 +405,7 @@ actor ELM327Session {
                 let fallbackRaw = try await sendGuardedLocked(pidUpper, timeout: timeout)
                 payload = try ISOTPParser.extractPayload(forPID: pidUpper, from: fallbackRaw)
             } catch ISOTPError.malformedFrame where canUseHint {
-                useSingleFrameCountHint = false
+                // Tekil bir bozuk/kısa yanıtta global " 1" hızlandırmasını kalıcı kapatma; yalnızca bu istekte ipucusuz tekrar dene
                 let fallbackRaw = try await sendGuardedLocked(pidUpper, timeout: timeout)
                 payload = try ISOTPParser.extractPayload(forPID: pidUpper, from: fallbackRaw)
             } catch ISOTPError.noData {
@@ -461,7 +470,7 @@ actor ELM327Session {
             activeFlowControlKey = nil
             resetBackoff()
             appendLog(direction: "INFO", message: "40 NO DATA eşiği aşıldı, ELM327 CAN oturumu tam tazeleniyor")
-            for cmd in ["ATE0", "ATL0", "ATS0", "ATH0", "ATAL", "ATSP6", "ATAT1", "ATST32", "ATCAF1", "ATFCSD300000"] {
+            for cmd in ["ATE0", "ATL0", "ATS0", "ATH0", "ATAL", "ATSP6", "ATAT2", "ATST19", "ATCAF1", "ATFCSD300000"] {
                 _ = try? await sendGuardedLocked(cmd, timeout: 1.0)
             }
         }

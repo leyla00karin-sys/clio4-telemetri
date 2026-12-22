@@ -829,5 +829,64 @@ final class ClioTelemetryTests: XCTestCase {
         let txLogs = await session.recentLogs().filter { $0.direction == "TX" }
         XCTAssertEqual(txLogs.count, 3, "Expected 9 fast DIDs to be batched into 3 UDS Multi-DID commands, got: \(txLogs.map(\.message))")
         XCTAssertTrue(txLogs.allSatisfy { $0.message.hasPrefix("22") && $0.message.contains(" 2") })
+        // Turbo basıncı, hedefi ve gaz pedalı aynı 3'lü UDS paketinde (0 ms zaman kayması) okunmalı
+        XCTAssertTrue(txLogs.contains { $0.message == "2224012402202E 2" })
+    }
+
+    func testBoostUnderAlertIgnoresTransientSpoolLagAndTriggersOnSustainedDeficit() {
+        let now = Date()
+        let baseReadings: [String: SensorReading] = [
+            "ecm_rpm": SensorReading(sensorID: "ecm_rpm", value: 2200, rawBytes: [], timestamp: now),
+            "ecm_pedal_pos": SensorReading(sensorID: "ecm_pedal_pos", value: 65, rawBytes: [], timestamp: now),
+            "ecm_boost_abs": SensorReading(sensorID: "ecm_boost_abs", value: 1650, rawBytes: [], timestamp: now),
+            "ecm_boost_target": SensorReading(sensorID: "ecm_boost_target", value: 2100, rawBytes: [], timestamp: now)
+        ]
+
+        // 1. Kısa süreli spool-up gecikmesi (1.0 sn): sahte kaçak uyarısı vermemeli
+        let transientHistory: [String: [TimeSeriesPoint]] = [
+            "ecm_boost_abs": [
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-1.0), value: 1400),
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-0.5), value: 1550),
+                TimeSeriesPoint(timestamp: now, value: 1650)
+            ],
+            "ecm_boost_target": [
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-1.0), value: 2050),
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-0.5), value: 2100),
+                TimeSeriesPoint(timestamp: now, value: 2100)
+            ]
+        ]
+        let transientReport = TelemetryAnalyzer.analyze(readings: baseReadings, history: transientHistory)
+        XCTAssertFalse(transientReport.alerts.contains { $0.id == "boost_under" })
+
+        // 2. Sürekli (3.0 sn) -450 mbar açık: gerçek turbo kaçağı uyarısı vermeli
+        let sustainedHistory: [String: [TimeSeriesPoint]] = [
+            "ecm_boost_abs": [
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-3.0), value: 1600),
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-2.0), value: 1620),
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-1.0), value: 1640),
+                TimeSeriesPoint(timestamp: now, value: 1650)
+            ],
+            "ecm_boost_target": [
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-3.0), value: 2050),
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-2.0), value: 2080),
+                TimeSeriesPoint(timestamp: now.addingTimeInterval(-1.0), value: 2100),
+                TimeSeriesPoint(timestamp: now, value: 2100)
+            ]
+        ]
+        let sustainedReport = TelemetryAnalyzer.analyze(readings: baseReadings, history: sustainedHistory)
+        XCTAssertTrue(sustainedReport.alerts.contains { $0.id == "boost_under" })
+
+        // 3. DPF kurum yüzdesi 23 g = %100 ölçeğine göre hesaplanmalı (13 g -> %56.5, 23 g -> %100)
+        let soot13 = TelemetryAnalyzer.analyze(readings: [
+            "ecm_dpf_soot": SensorReading(sensorID: "ecm_dpf_soot", value: 13.0, rawBytes: [], timestamp: now)
+        ])
+        XCTAssertEqual(soot13.dpf.sootPercent ?? -1, (13.0 / 23.0) * 100.0, accuracy: 0.1)
+        XCTAssertFalse(soot13.alerts.contains { $0.id == "dpf_soot_high" })
+
+        let soot18 = TelemetryAnalyzer.analyze(readings: [
+            "ecm_dpf_soot": SensorReading(sensorID: "ecm_dpf_soot", value: 18.0, rawBytes: [], timestamp: now)
+        ])
+        XCTAssertEqual(soot18.dpf.sootPercent ?? -1, (18.0 / 23.0) * 100.0, accuracy: 0.1)
+        XCTAssertTrue(soot18.alerts.contains { $0.id == "dpf_soot_high" })
     }
 }

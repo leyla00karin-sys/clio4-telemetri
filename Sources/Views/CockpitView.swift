@@ -21,28 +21,20 @@ struct CockpitView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            ScrollView {
-                VStack(spacing: 8) {
-                    if !store.connectionState.isConnected {
-                        welcomeConnectCard
-                    }
-
-                    primaryGaugesCard
-                    Spacer(minLength: 0)
-                    boostAndFuelCard
-                    Spacer(minLength: 0)
-                    thermalStripCard
-                    Spacer(minLength: 0)
-                    dpfStatusCard
-                    Spacer(minLength: 0)
-                    cockpitSignatureBadge
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 7) {
+                if !store.connectionState.isConnected {
+                    welcomeConnectCard
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .padding(.bottom, 6)
-                .frame(minHeight: geo.size.height)
+
+                primaryGaugesCard
+                boostAndFuelCard
+                thermalStripCard
+                dpfStatusCard
             }
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
         }
         .background(RSTheme.bgPrimary)
     }
@@ -107,14 +99,14 @@ struct CockpitView: View {
         let load = val("ecm_engine_load") ?? 0
         let pedal = val("ecm_pedal_pos") ?? 0
 
-        return RSCard(padding: 12, spacing: 8) {
+        return RSCard(padding: 10, spacing: 6) {
             SectionHeaderRow(
                 title: "SÜRÜŞ KOKPİTİ",
                 icon: "speedometer",
                 trailingText: String(format: "Yük %%%.0f · Gaz %%%.0f", load, pedal)
             )
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Spacer(minLength: 0)
 
                 ArcGaugeView(
@@ -127,23 +119,23 @@ struct CockpitView: View {
                     accent: RSTheme.rsYellow,
                     redlineFraction: 4500.0 / 5500.0,
                     isStale: isStale("ecm_rpm"),
-                    lineWidth: 10,
-                    valueFontSize: 24
+                    lineWidth: 9,
+                    valueFontSize: 22
                 )
-                .frame(width: 106, height: 106)
+                .frame(width: 94, height: 94)
 
                 Spacer(minLength: 4)
 
-                VStack(spacing: 4) {
+                VStack(spacing: 3) {
                     Text("VİTES")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(RSTheme.textMuted)
                     Text(gearText)
-                        .font(.system(size: 34, weight: .black, design: .rounded))
+                        .font(.system(size: 30, weight: .black, design: .rounded))
                         .foregroundColor(gearText == "R" ? RSTheme.warnOrange : RSTheme.rsYellow)
-                        .frame(width: 54, height: 54)
+                        .frame(width: 48, height: 48)
                         .background(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(RSTheme.bgElevated)
                         )
                         .opacity(isStale("ecm_gear") ? 0.55 : 1.0)
@@ -166,10 +158,10 @@ struct CockpitView: View {
                     formattedValue: val("ecm_speed") != nil ? String(format: "%.0f", speed) : "—",
                     accent: RSTheme.accentBlue,
                     isStale: isStale("ecm_speed"),
-                    lineWidth: 10,
-                    valueFontSize: 24
+                    lineWidth: 9,
+                    valueFontSize: 22
                 )
-                .frame(width: 106, height: 106)
+                .frame(width: 94, height: 94)
 
                 Spacer(minLength: 0)
             }
@@ -185,7 +177,7 @@ struct CockpitView: View {
         let fuelLh = val("ecm_fuel_rate")
         let tankL = val("cluster_fuel_l2")
 
-        return RSCard(padding: 12, spacing: 8) {
+        return RSCard(padding: 10, spacing: 6) {
             SectionHeaderRow(title: "TURBO & ENJEKSİYON", icon: "wind")
 
             VStack(alignment: .leading, spacing: 5) {
@@ -259,7 +251,7 @@ struct CockpitView: View {
         let intake = val("ecm_intake_temp")
         let ambient = val("cluster_ambient_temp")
 
-        return RSCard(padding: 12, spacing: 8) {
+        return RSCard(padding: 10, spacing: 6) {
             SectionHeaderRow(title: "SICAKLIKLAR", icon: "thermometer.medium")
             LazyVGrid(
                 columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
@@ -303,59 +295,93 @@ struct CockpitView: View {
     private var dpfStatusCard: some View {
         let dpf = store.analysis.dpf
         let sootPct = (dpf.sootPercent ?? 0) / 100.0
+        let sootColor: Color = sootPct >= 0.78 ? RSTheme.warnOrange : (sootPct >= 0.60 ? RSTheme.rsYellow : RSTheme.okGreen)
 
-        return RSCard(padding: 12, spacing: 8) {
-            SectionHeaderRow(
-                title: "DPF PARTİKÜL FİLTRESİ",
-                icon: "aqi.medium",
-                accent: dpf.isRegenActive ? RSTheme.warnOrange : RSTheme.rsYellow
-            )
-
+        return RSCard(padding: 10, spacing: 7) {
             HStack(spacing: 6) {
+                Image(systemName: "aqi.medium")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(dpf.isRegenActive ? RSTheme.warnOrange : RSTheme.rsYellow)
+                Text("DPF PARTİKÜL")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(RSTheme.textPrimary)
+                Spacer(minLength: 4)
+                if dpf.isNoxPurgeActive {
+                    StatusPill(text: "NOx", color: RSTheme.accentBlue)
+                }
+                if dpf.isSoxPurgeActive {
+                    StatusPill(text: "SOx", color: RSTheme.warnOrange)
+                }
                 StatusPill(
-                    text: dpf.isRegenActive ? "REJEN AKTİF" : "Normal Sürüş",
+                    text: dpf.isRegenActive ? "REJEN AKTİF" : "Normal",
                     color: dpf.isRegenActive ? RSTheme.warnOrange : RSTheme.okGreen
                 )
-                StatusPill(
-                    text: dpf.isNoxPurgeActive ? "NOx Purge Aktif" : "NOx Beklemede",
-                    color: dpf.isNoxPurgeActive ? RSTheme.accentBlue : RSTheme.textMuted
-                )
-                if dpf.isSoxPurgeActive {
-                    StatusPill(text: "SOx Temizlik", color: RSTheme.warnOrange)
-                }
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .lastTextBaseline) {
-                    Text("Kurum Doluluğu")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(RSTheme.textSecondary)
-                    Spacer()
-                    if let grams = dpf.sootGrams {
-                        HStack(alignment: .lastTextBaseline, spacing: 4) {
-                            Text(String(format: "%.2f g", grams))
-                                .font(.system(size: 21, weight: .heavy, design: .rounded).monospacedDigit())
-                                .foregroundColor(sootPct > 0.72 ? RSTheme.warnOrange : .white)
-                            Text(String(format: "(%%%.0f)", dpf.sootPercent ?? 0))
-                                .font(.subheadline.weight(.bold).monospacedDigit())
-                                .foregroundColor(RSTheme.textSecondary)
+            // Tek bakışta belirgin Kurum Doluluğu paneli (23 g = %100, ~18 g = rejen eşiği)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("KURUM DOLULUĞU")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(RSTheme.textSecondary)
+                        if let grams = dpf.sootGrams {
+                            HStack(alignment: .lastTextBaseline, spacing: 4) {
+                                Text(String(format: "%.1f", grams))
+                                    .font(.system(size: 28, weight: .black, design: .rounded).monospacedDigit())
+                                    .foregroundColor(sootPct >= 0.78 ? RSTheme.warnOrange : .white)
+                                Text("g / 23 g")
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundColor(RSTheme.textMuted)
+                            }
+                        } else {
+                            Text("—")
+                                .font(.system(size: 26, weight: .black, design: .rounded))
+                                .foregroundColor(.white)
                         }
-                    } else {
-                        Text("—")
-                            .font(.system(size: 21, weight: .heavy, design: .rounded))
-                            .foregroundColor(.white)
+                    }
+
+                    Spacer()
+
+                    if let pct = dpf.sootPercent {
+                        Text(String(format: "%%%.0f", pct))
+                            .font(.system(size: 20, weight: .black, design: .rounded).monospacedDigit())
+                            .foregroundColor(sootColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(sootColor.opacity(0.16))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(sootColor.opacity(0.45), lineWidth: 1)
+                            )
                     }
                 }
+
                 GeometryReader { geo in
+                    let regenMarkFrac = 18.0 / 23.0
                     ZStack(alignment: .leading) {
                         Capsule().fill(RSTheme.bgElevated)
                         Capsule()
-                            .fill(sootPct > 0.72 ? RSTheme.warnOrange : RSTheme.okGreen)
+                            .fill(sootColor)
                             .frame(width: geo.size.width * min(1.0, max(0.0, sootPct)))
+                        // 18 g (~%78) tipik rejenerasyon başlangıç işaret çizgisi
+                        Rectangle()
+                            .fill(Color.white.opacity(0.75))
+                            .frame(width: 2, height: 12)
+                            .offset(x: max(0.0, geo.size.width * regenMarkFrac - 1.0))
                     }
                 }
-                .frame(height: 8)
+                .frame(height: 10)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(RSTheme.bgElevated.opacity(0.65))
+            )
             .opacity(isStale("ecm_dpf_soot", maxAge: 15.0) ? 0.55 : 1.0)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
@@ -366,7 +392,7 @@ struct CockpitView: View {
                     accent: (dpf.exhaustTempC ?? 0) > 520 ? RSTheme.warnOrange : .white,
                     isStale: isStale("ecm_dpf_temp", maxAge: 15.0),
                     compact: true,
-                    valueFontSize: 24
+                    valueFontSize: 22
                 )
                 MetricTile(
                     title: "FARK BASINCI",
@@ -387,20 +413,5 @@ struct CockpitView: View {
                 )
             }
         }
-    }
-
-    private var cockpitSignatureBadge: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "checkmark.seal.fill")
-                .font(.caption2)
-                .foregroundColor(RSTheme.rsYellow)
-            Text("Designed & Engineered by Tolga Şahin")
-                .font(.caption2.weight(.heavy))
-                .foregroundColor(RSTheme.rsYellow.opacity(0.9))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(RSTheme.bgCard))
-        .overlay(Capsule().strokeBorder(RSTheme.rsYellow.opacity(0.28), lineWidth: 1))
     }
 }

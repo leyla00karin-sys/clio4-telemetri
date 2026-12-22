@@ -107,7 +107,10 @@ struct VehicleAnalysisReport {
 }
 
 enum TelemetryAnalyzer {
-    static func analyze(readings: [String: SensorReading]) -> VehicleAnalysisReport {
+    static func analyze(
+        readings: [String: SensorReading],
+        history: [String: [TimeSeriesPoint]] = [:]
+    ) -> VehicleAnalysisReport {
         func val(_ id: String) -> Double? { readings[id]?.value }
 
         var alerts: [VehicleAlert] = []
@@ -124,16 +127,37 @@ enum TelemetryAnalyzer {
         let relBoostTarget = boostTargetAbs.map { ($0 - atmo) / 1000.0 }
         let boostError = (boostAbs != nil && boostTargetAbs != nil) ? (boostAbs! - boostTargetAbs!) : nil
 
-        if let err = boostError, let pedal = val("ecm_pedal_pos"), pedal > 20, err < -160 {
-            engineScore -= 15
-            alerts.append(VehicleAlert(
-                id: "boost_under",
-                severity: .warning,
-                title: "Turbo Basıncı Hedefin Altında",
-                detail: String(format: "Hedef basınca göre %.0f mbar eksik şarj okunuyor.", abs(err)),
-                advice: "Turbo hortum kelepçeleri, intercooler kaçağı veya VNT/wastegate aktüatörünü kontrol edin.",
-                category: .engine
-            ))
+        // Turbo kaçak (underboost) tespiti: doğal turbo spool-up gecikmesinde yanlış alarm üretmemek için
+        // senkron zaman damgası, anlamlı yük/devir (pedal > %30, hedef >= 1450 mbar, devir >= 1600 RPM)
+        // ve canlı geçmişte en az 2.5 sn kesintisiz -220 mbar açık şartı aranır.
+        if let err = boostError,
+           let boostReading = readings["ecm_boost_abs"],
+           let targetReading = readings["ecm_boost_target"],
+           let pedalReading = readings["ecm_pedal_pos"],
+           let boostTarget = boostTargetAbs,
+           pedalReading.value > 30,
+           boostTarget >= 1450,
+           err < -220,
+           (val("ecm_rpm").map { $0 >= 1600 } ?? true) {
+            let timestamps = [boostReading.timestamp, targetReading.timestamp, pedalReading.timestamp]
+            let skewSeconds = (timestamps.max()?.timeIntervalSince(timestamps.min() ?? boostReading.timestamp)) ?? 0
+            let isSustained = hasSustainedUnderboost(
+                now: boostReading.timestamp,
+                history: history,
+                minDurationSeconds: 2.5,
+                deficitThresholdMbar: -220
+            )
+            if skewSeconds <= 1.2 && isSustained {
+                engineScore -= 15
+                alerts.append(VehicleAlert(
+                    id: "boost_under",
+                    severity: .warning,
+                    title: "Turbo Basıncı Hedefin Altında",
+                    detail: String(format: "Hedef basınca göre sürekli %.0f mbar eksik şarj okunuyor.", abs(err)),
+                    advice: "Turbo hortum kelepçeleri, intercooler kaçağı veya VNT/wastegate aktüatörünü kontrol edin.",
+                    category: .engine
+                ))
+            }
         }
 
         let speed = val("ecm_speed") ?? 0
@@ -222,8 +246,9 @@ enum TelemetryAnalyzer {
         }
 
         // 2. DPF & Emisyon Analizi (EDC17C84 gerçek aktif durum DID'leri: 222056 & 22254F)
+        // K9K 628 tipik rejenerasyon eşiği ~18-20 g; %100 doluluk ölçeği 23.0 g olarak kalibre edilmiştir.
         let soot = val("ecm_dpf_soot")
-        let sootPct = soot.map { min(100.0, max(0.0, ($0 / 35.0) * 100.0)) }
+        let sootPct = soot.map { min(100.0, max(0.0, ($0 / 23.0) * 100.0)) }
         let dpfTemp = val("ecm_dpf_temp")
         let dpfDiff = val("ecm_dpf_diff_press")
         let combMode = val("ecm_comb_mode").map { Int($0.rounded()) }
@@ -269,13 +294,13 @@ enum TelemetryAnalyzer {
                 advice: "Rejen tamamlanana kadar motoru stop etmeyin; mümkünse 2000+ devirde sabit sürüş yapın.",
                 category: .dpf
             ))
-        } else if let s = soot, s >= 24.0 {
+        } else if let s = soot, s >= 17.5 {
             dpfScore -= 20
             alerts.append(VehicleAlert(
                 id: "dpf_soot_high",
                 severity: .warning,
                 title: "DPF Kurum Yükü Yüksek",
-                detail: String(format: "Mevcut kurum %.1f g — Araç yakında rejenerasyon başlatacak.", s),
+                detail: String(format: "Mevcut kurum %.1f g (%%%.0f) — Araç yakında rejenerasyon başlatacak.", s, sootPct ?? 0),
                 advice: "Yakında 15–20 dakikalık kesintisiz şehir dışı/çevre yolu sürüşü planlayın.",
                 category: .dpf
             ))
@@ -626,6 +651,43 @@ enum TelemetryAnalyzer {
             battery: batteryReport,
             expertise: expertiseReport
         )
+    }
+
+    /// Canlı geçmişte son `minDurationSeconds` boyunca sürekli turbo basınç açığı olup olmadığını doğrular.
+    /// `history` boşsa (tek anlık snapshot analizi) mevcut anlık koşulu geçerli kabul eder.
+    private static func hasSustainedUnderboost(
+        now: Date,
+        history: [String: [TimeSeriesPoint]],
+        minDurationSeconds: TimeInterval,
+        deficitThresholdMbar: Double
+    ) -> Bool {
+        guard let boostHist = history["ecm_boost_abs"],
+              let targetHist = history["ecm_boost_target"],
+              !boostHist.isEmpty,
+              !targetHist.isEmpty else {
+            return history.isEmpty
+        }
+
+        let cutoff = now.addingTimeInterval(-minDurationSeconds)
+        let recentBoost = boostHist.filter { $0.timestamp >= cutoff && $0.timestamp <= now.addingTimeInterval(0.5) }
+        guard recentBoost.count >= 2,
+              let oldest = recentBoost.first,
+              let newest = recentBoost.last,
+              newest.timestamp.timeIntervalSince(oldest.timestamp) >= (minDurationSeconds - 0.5) else {
+            return false
+        }
+
+        for point in recentBoost {
+            guard let nearestTarget = targetHist.min(by: {
+                abs($0.timestamp.timeIntervalSince(point.timestamp)) < abs($1.timestamp.timeIntervalSince(point.timestamp))
+            }),
+            abs(nearestTarget.timestamp.timeIntervalSince(point.timestamp)) <= 1.2,
+            nearestTarget.value >= 1450,
+            (point.value - nearestTarget.value) <= deficitThresholdMbar else {
+                return false
+            }
+        }
+        return true
     }
 
     /// 24-bit x 0.01 km (`0xFFFFFF * 0.01 = 167.772,15 km`) donanım sayacı doyma veya modulo taşma kontrolü (EMM / EPS)

@@ -62,9 +62,9 @@ enum PollingSpeed: String, CaseIterable, Identifiable {
 
     var interCyclePauseNs: UInt64 {
         switch self {
-        case .high: return 10_000_000
-        case .balanced: return 40_000_000
-        case .eco: return 180_000_000
+        case .high: return 5_000_000
+        case .balanced: return 15_000_000
+        case .eco: return 150_000_000
         }
     }
 }
@@ -677,10 +677,12 @@ final class TelemetryStore: ObservableObject {
     // MARK: - Akıllı Öncelikli Polling Zamanlayıcısı
 
     /// Kayıt aktifken sekmeden bağımsız kesintisiz sorgulanan hızlı çekirdek sürüş grubu (~1 sn)
-    /// Not: `ecm_fuel_rate`, `ecm_fuel_qty` + `ecm_rpm` değerlerinden `applyReadings` içinde anlık türetilir.
+    /// Not: `ecm_boost_abs`, `ecm_boost_target` ve `ecm_pedal_pos` tek 3'lü UDS paketinde (0 ms zaman kayması) okunacak şekilde ardışık sıralıdır.
+    /// `ecm_fuel_rate`, `ecm_fuel_qty` + `ecm_rpm` değerlerinden `applyReadings` içinde anlık türetilir.
     static let coreFastDrivingIDs: [String] = [
-        "ecm_rpm", "ecm_speed", "ecm_gear", "ecm_boost_abs", "ecm_boost_target",
-        "ecm_rail_press", "ecm_fuel_qty", "ecm_engine_load", "ecm_pedal_pos"
+        "ecm_rpm", "ecm_speed", "ecm_gear",
+        "ecm_boost_abs", "ecm_boost_target", "ecm_pedal_pos",
+        "ecm_rail_press", "ecm_fuel_qty", "ecm_engine_load"
     ]
 
     /// Kayıt aktifken sekmeden bağımsız kesintisiz sorgulanan orta çekirdek sürüş grubu (3'lü dilimler halinde her 3 turda tam tur döner)
@@ -798,14 +800,13 @@ final class TelemetryStore: ObservableObject {
     }
 
     private func appendCockpitAuxIDs(_ ids: inout [String], cycleIndex: Int) {
-        if cycleIndex % 4 == 1 {
-            ids.append("ecm_intake_temp")
-        } else if cycleIndex % 4 == 3 {
-            ids.append("ecm_slope_pct")
+        // Emme sıcaklığı + eğim + atmosfer basıncı her 8 döngüde bir tek 3'lü UDS paketi olarak birlikte okunur
+        if cycleIndex % 8 == 4 {
+            ids.append(contentsOf: ["ecm_intake_temp", "ecm_slope_pct", "ecm_atmo_press"])
         }
-        // Atmosfer basıncı + Cluster (743) depo yakıtı & dış sıcaklık her 25 döngüde bir
-        if cycleIndex % 25 == 0 {
-            ids.append(contentsOf: ["ecm_atmo_press", "cluster_fuel_l2", "cluster_ambient_temp"])
+        // Cluster (743) depo yakıtı & dış sıcaklık her 60 döngüde bir (~20-25 sn): ECU geçiş kaynaklı ping sıçramasını en aza indirir
+        if cycleIndex % 60 == 0 {
+            ids.append(contentsOf: ["cluster_fuel_l2", "cluster_ambient_temp"])
         }
     }
 
@@ -937,7 +938,7 @@ final class TelemetryStore: ObservableObject {
             history["ecm_fuel_rate"] = pts
         }
 
-        analysis = TelemetryAnalyzer.analyze(readings: readings)
+        analysis = TelemetryAnalyzer.analyze(readings: readings, history: history)
 
         // DPF Rejenerasyonu yeni başladıysa dokunsal geri bildirim + bildirim
         let regenNow = analysis.dpf.isRegenActive
