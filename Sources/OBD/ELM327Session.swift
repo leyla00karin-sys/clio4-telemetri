@@ -700,6 +700,25 @@ actor ELM327Session {
         return response
     }
 
+    /// Yalnızca EDC17C84 Motor Beyni (.ecm / 7E0) hedefindeyken kapalı `DPFServiceCommand` enum üyelerini gönderir.
+    /// Genel telemetri hattındaki `isAllowedCommand` salt-okunur kilidini gevşetmez; başka hiçbir ECU veya serbest metin komutu kabul etmez.
+    func sendDPFServiceCommandLocked(_ command: DPFServiceCommand, timeout: TimeInterval) async throws -> String {
+        guard activeECU == .ecm else {
+            appendLog(direction: "BLOCKED", message: "\(command.rawHexCommand) (hedef ECM 7E0 degil)")
+            throw TransportError.commandBlocked(command.rawHexCommand)
+        }
+        let rawHex = command.rawHexCommand
+        appendLog(direction: "SVC-TX", message: rawHex)
+        let response = try await transport.sendCommand(rawHex, timeout: timeout)
+        let compactRX = response
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " | ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        appendLog(direction: "SVC-RX", message: compactRX)
+        markECUCommunicationEstablished()
+        return response
+    }
+
     private func appendLog(direction: String, message: String) {
         logs.append(OBDLogEntry(direction: direction, message: message))
         if logs.count > maxLogEntries {

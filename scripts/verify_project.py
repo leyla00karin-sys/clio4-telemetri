@@ -8,9 +8,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-EXPECTED_SENSOR_COUNT = 181
+EXPECTED_SENSOR_COUNT = 185
 EXPECTED_BASELINE_SENSOR_COUNT = 137
-EXPECTED_PYREN_SENSOR_COUNT = 44
+EXPECTED_PYREN_SENSOR_COUNT = 48
 ALLOWED_SENSOR_PID_PREFIXES = ("01", "21", "22")
 ALLOWED_FORMULA_FUNCS = {"SIGNED", "INT", "ABS"}
 
@@ -320,6 +320,29 @@ def main() -> int:
             if not d.upper().startswith("22"):
                 errors.append(f"ECUIdentityModels.swift salt-okunur olmayan DID: {d}")
         print(f"ECU Kimlik DID dogrulamasi: {len(id_dids)} UDS 22F1xx + {len(ima_dids)} IMA DID salt-okunur.")
+
+    # 4d. SC017 DPF Service Command Isolation & Exact Allowlist Verification
+    dpf_model_path = os.path.join(ROOT, "Sources", "Models", "DPFServiceModels.swift")
+    dpf_sess_path = os.path.join(ROOT, "Sources", "OBD", "ELM327Session+DPFService.swift")
+    if not os.path.exists(dpf_model_path) or not os.path.exists(dpf_sess_path):
+        errors.append("DPF SC017 dosyalari eksik (DPFServiceModels.swift / ELM327Session+DPFService.swift).")
+    else:
+        dpf_model_text = open(dpf_model_path, encoding="utf-8").read()
+        cmd_block = re.search(r"enum\s+DPFServiceCommand[^{]*\{(.*?)\n\}", dpf_model_text, re.DOTALL)
+        if not cmd_block:
+            errors.append("DPFServiceCommand enum tanimi bulunamadi.")
+        else:
+            found_cmds = set(re.findall(r'case\s+\w+\s*=\s*"([0-9A-F]+)"', cmd_block.group(1)))
+            expected_dpf_cmds = {
+                "1003", "1001", "3E00",
+                "3101020D", "3103020D",
+                "3102020D30", "3102020D", "3103020D32",
+            }
+            if found_cmds != expected_dpf_cmds:
+                errors.append(f"DPFServiceCommand izin listesi uyumsuz: {found_cmds} != {expected_dpf_cmds}")
+        if "guard activeECU == .ecm else" not in session_text:
+            errors.append("ELM327Session.sendDPFServiceCommandLocked icinde 'activeECU == .ecm' kilidi eksik.")
+        print("SC017 DPF servis komutu izolasyonu (yalnizca 7E0 ECM + 8 kapali UDS komutu) dogrulandi.")
 
     # 5. Swift Structural, Cross-Reference, Removed Symbols & iOS 16 Audit
     forbidden_ios17 = [

@@ -201,6 +201,15 @@ final class TelemetryStore: ObservableObject {
     @Published private(set) var ecuIdentityRecords: [ECUIdentityRecord] = []
     @Published private(set) var lastECUIdentityScanDate: Date?
 
+    // SC017 Statik DPF Servis Rejenerasyonu Sihirbazı Durumu
+    @Published var isDPFServiceSheetPresented: Bool = false
+    @Published private(set) var dpfWizardStage: DPFServiceWizardStage = .safetyChecklist
+    @Published private(set) var isPreparingDPFSession: Bool = false
+    @Published private(set) var dpfServiceECUCompatible: Bool = false
+    @Published private(set) var dpfServiceSoftwareLabel: String?
+    @Published private(set) var dpfServiceElapsedSeconds: Int = 0
+    @Published private(set) var dpfServiceErrorBanner: String?
+
     // BLE ve TripRecorder alt yöneticileri
     let bleTransport = BLEELM327Transport()
     let tripRecorder = TripRecorder()
@@ -210,6 +219,9 @@ final class TelemetryStore: ObservableObject {
     private var pollingTask: Task<Void, Never>?
     private var recordingTask: Task<Void, Never>?
     private var onDemandScanTask: Task<Void, Never>?
+    private var dpfWizardTask: Task<Void, Never>?
+    private var dpfRegenStartedAt: Date?
+    private var dpfHasObservedActivePhase: Bool = false
     private var autoConnectTask: Task<Void, Never>?
     private var wasRegenActive: Bool = false
     private var extraTabInterleaveCursor: Int = 0
@@ -394,6 +406,17 @@ final class TelemetryStore: ObservableObject {
             autoConnectTask = nil
         }
         bleTransport.stopScan()
+        let prevDPFWizard = dpfWizardTask
+        prevDPFWizard?.cancel()
+        dpfWizardTask = nil
+        await prevDPFWizard?.value
+        isPreparingDPFSession = false
+        dpfServiceECUCompatible = false
+        dpfServiceSoftwareLabel = nil
+        if isDPFServiceSheetPresented {
+            isDPFServiceSheetPresented = false
+        }
+        dpfWizardStage = .safetyChecklist
         let prevOnDemand = onDemandScanTask
         prevOnDemand?.cancel()
         onDemandScanTask = nil
@@ -430,6 +453,14 @@ final class TelemetryStore: ObservableObject {
 
     private func handleUnexpectedBLEDisconnect() {
         if case .connectedBLE = connectionState {
+            dpfWizardTask?.cancel()
+            dpfWizardTask = nil
+            isPreparingDPFSession = false
+            if isDPFServiceSheetPresented && dpfWizardStage.isLockedAgainstDismiss {
+                dpfWizardStage = .completedFailure(
+                    "Adaptör BLE bağlantısı kesildi! Motor yüksek devirde çalışmaya devam ediyorsa acil durdurmak için aracın START/STOP marş butonuna 2 kez kısa basın (< 3 sn), kontağı kapatın ve tekrar açmadan önce 9 dakika bekleyin."
+                )
+            }
             onDemandScanTask?.cancel()
             onDemandScanTask = nil
             isScanningExpertise = false
@@ -458,7 +489,7 @@ final class TelemetryStore: ObservableObject {
     }
 
     private func updateIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = keepScreenAwake && connectionState.isConnected
+        UIApplication.shared.isIdleTimerDisabled = (keepScreenAwake && connectionState.isConnected) || isDPFServiceSheetPresented
     }
 
     // MARK: - Kayıt Kontrolleri
@@ -476,7 +507,7 @@ final class TelemetryStore: ObservableObject {
     }
 
     private func queueOrPresentTripSummary(_ trip: TripSession) {
-        if isConnectionSheetPresented {
+        if isConnectionSheetPresented || isDPFServiceSheetPresented {
             pendingTripSummary = trip
         } else {
             completedTripForSummary = trip
@@ -524,7 +555,7 @@ final class TelemetryStore: ObservableObject {
     // MARK: - On-Demand Taramalar (Ortak İptal Edilebilir Görev & Oturum Kimlik Korumalı)
 
     private var isAnyOnDemandScanActive: Bool {
-        isScanningExpertise || isScanningDTCs || isScanningECUIdentities
+        isScanningExpertise || isScanningDTCs || isScanningECUIdentities || isDPFServiceSheetPresented
     }
 
     func runExpertiseScan() {
@@ -671,6 +702,250 @@ final class TelemetryStore: ObservableObject {
         guard let session else { return }
         Task {
             self.obdLogs = await session.recentLogs()
+        }
+    }
+
+    // MARK: - SC017 Statik DPF Servis Rejenerasyonu Sihirbazı
+
+    var dpfPreFlightReport: DPFPreFlightReport {
+        DPFPreFlightReport.evaluate(
+            isECUCompatible: dpfServiceECUCompatible,
+            ecuSoftwareLabel: dpfServiceSoftwareLabel,
+            readings: readings
+        )
+    }
+
+    var dpfStaticPhase: DPFStaticRegenPhase {
+        DPFStaticRegenPhase(rawMaskedValue: readings["ecm_dpf_static_phase"]?.value)
+    }
+
+    var dpfStaticResultCode: DPFStaticRegenResultCode {
+        DPFStaticRegenResultCode(rawByteValue: readings["ecm_dpf_regen_cmd"]?.value)
+    }
+
+    var dpfStaticProgressPercent: Double? {
+        readings["ecm_dpf_static_progress"]?.value
+    }
+
+    /// Analiz -> DPF kartından SC017 Servis Rejenerasyonu sihirbazını açar, arka plan sekme polling'ini duraklatıp
+    /// yalnızca `7E0` (ECM) üzerinde `10 03` oturumu + `3E 00` KeepAlive + 15 SC017 DID okuma döngüsünü başlatır.
+    func openDPFServiceWizard() {
+        guard let activeSession = session,
+              connectionState.isConnected,
+              !isAnyOnDemandScanActive else { return }
+
+        dpfWizardStage = .safetyChecklist
+        dpfServiceErrorBanner = nil
+        dpfServiceECUCompatible = false
+        dpfServiceSoftwareLabel = nil
+        dpfServiceElapsedSeconds = 0
+        dpfRegenStartedAt = nil
+        dpfHasObservedActivePhase = false
+        isPreparingDPFSession = true
+        isDPFServiceSheetPresented = true
+        updateIdleTimer()
+
+        dpfWizardTask?.cancel()
+        dpfWizardTask = Task { [weak self] in
+            guard let self else { return }
+
+            let previousPolling = self.pollingTask
+            previousPolling?.cancel()
+            self.pollingTask = nil
+            await previousPolling?.value
+
+            guard !Task.isCancelled, self.session === activeSession, self.isDPFServiceSheetPresented else { return }
+
+            do {
+                let info = try await activeSession.prepareDPFServiceSession()
+                guard !Task.isCancelled, self.session === activeSession, self.isDPFServiceSheetPresented else { return }
+                self.dpfServiceECUCompatible = info.isCompatibleEDC17C84
+                self.dpfServiceSoftwareLabel = info.softwareLabel
+                if !info.isCompatibleEDC17C84 {
+                    self.dpfServiceErrorBanner = "Bağlı beyin EDC17C84 SC017 DPF servis DID'lerine tam yanıt vermedi."
+                }
+            } catch {
+                guard !Task.isCancelled, self.session === activeSession, self.isDPFServiceSheetPresented else { return }
+                self.dpfServiceECUCompatible = false
+                self.dpfServiceErrorBanner = error.localizedDescription
+            }
+
+            self.isPreparingDPFSession = false
+
+            let wizardGroups = SensorCatalog.pollGroups(for: ELM327Session.dpfServiceWizardSensorIDs)
+            var lastKeepAliveDate = Date()
+            var loopCount = 0
+
+            while !Task.isCancelled && self.isDPFServiceSheetPresented && self.session === activeSession && self.connectionState.isConnected {
+                // Her 2.4 saniyede bir 3E 00 KeepAlive göndererek 10 03 teşhis oturumunu düşürme
+                if Date().timeIntervalSince(lastKeepAliveDate) >= 2.4 {
+                    await activeSession.sendDPFServiceKeepAlive()
+                    lastKeepAliveDate = Date()
+                }
+
+                let batch = await activeSession.pollGroups(
+                    wizardGroups,
+                    multiDIDEnabled: self.udsMultiDIDOptimizationEnabled,
+                    watchedSensorID: nil
+                )
+                guard !Task.isCancelled, self.isDPFServiceSheetPresented, self.session === activeSession else { break }
+
+                if !batch.isEmpty {
+                    self.applyReadings(batch)
+                }
+
+                // Bağlantı kopup yeniden bağlanıldıysa ve ECU'da halihazırda aktif bir statik rejen varsa otomatik yakala
+                let currentPhase = self.dpfStaticPhase
+                if (self.dpfWizardStage == .safetyChecklist || self.dpfWizardStage == .preFlightCheck) && currentPhase.isActiveInECU {
+                    self.dpfRegenStartedAt = self.dpfRegenStartedAt ?? Date()
+                    self.dpfHasObservedActivePhase = true
+                    self.dpfWizardStage = .running
+                }
+
+                if self.dpfWizardStage == .running {
+                    if let started = self.dpfRegenStartedAt {
+                        self.dpfServiceElapsedSeconds = max(0, Int(Date().timeIntervalSince(started).rounded(.down)))
+                    }
+                    if currentPhase.isActiveInECU {
+                        self.dpfHasObservedActivePhase = true
+                    }
+
+                    // İlk 4 saniye başlangıç geçiş koruması: önceki bir denemeden kalan bayat 4/5 durumuna erken çıkma
+                    let sinceStart = self.dpfRegenStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+                    let canEvaluateTerminal = self.dpfHasObservedActivePhase || sinceStart >= 4.0
+
+                    if canEvaluateTerminal {
+                        if currentPhase == .successful {
+                            let generator = UINotificationFeedbackGenerator()
+                            generator.notificationOccurred(.success)
+                            self.dpfWizardStage = .completedSuccess(DPFStaticRegenResultCode.success.messageTR)
+                        } else if currentPhase == .failed {
+                            let generator = UINotificationFeedbackGenerator()
+                            generator.notificationOccurred(.error)
+                            let code = self.dpfStaticResultCode
+                            let detail: String
+                            switch code {
+                            case .success, .unknown:
+                                detail = DPFStaticRegenPhase.failed.detailTR
+                            default:
+                                detail = code.messageTR
+                            }
+                            self.dpfWizardStage = .completedFailure(detail)
+                        }
+                    }
+                }
+
+                if loopCount % 3 == 0 {
+                    self.obdLogs = await activeSession.recentLogs()
+                }
+                loopCount += 1
+
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            }
+        }
+    }
+
+    func proceedToDPFPreFlight() {
+        guard dpfWizardStage == .safetyChecklist else { return }
+        dpfServiceErrorBanner = nil
+        dpfWizardStage = .preFlightCheck
+    }
+
+    func triggerStaticDPFRegeneration() {
+        guard dpfWizardStage == .preFlightCheck,
+              dpfPreFlightReport.allPassed,
+              let activeSession = session,
+              connectionState.isConnected else { return }
+
+        dpfServiceErrorBanner = nil
+        dpfWizardStage = .starting
+
+        Task { [weak self] in
+            guard let self, self.session === activeSession else { return }
+            do {
+                try await activeSession.startStaticDPFRegeneration()
+                guard self.session === activeSession, self.isDPFServiceSheetPresented else { return }
+                self.dpfRegenStartedAt = Date()
+                self.dpfServiceElapsedSeconds = 0
+                self.dpfHasObservedActivePhase = false
+                self.dpfWizardStage = .running
+                self.obdLogs = await activeSession.recentLogs()
+            } catch {
+                guard self.session === activeSession, self.isDPFServiceSheetPresented else { return }
+                self.dpfServiceErrorBanner = error.localizedDescription
+                self.dpfWizardStage = .preFlightCheck
+                self.obdLogs = await activeSession.recentLogs()
+            }
+        }
+    }
+
+    func emergencyStopStaticDPFRegeneration() {
+        guard let activeSession = session else {
+            dpfWizardStage = .stoppedByUser(
+                "Adaptör oturumu bulunamadı. Motor yüksek devirde çalışıyorsa aracın START/STOP butonuna 2 kez kısa basın (< 3 sn)."
+            )
+            return
+        }
+
+        dpfServiceErrorBanner = nil
+        dpfWizardStage = .stopping
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await activeSession.stopStaticDPFRegeneration()
+                let generator = UINotificationFeedbackGenerator()
+                generator.notificationOccurred(.warning)
+                self.dpfWizardStage = .stoppedByUser(
+                    "Durdurma komutu (VP267) ECU tarafından onaylandı. Kontağı kapatmadan önce motor devrinin rölantiye düşmesini bekleyin."
+                )
+                self.obdLogs = await activeSession.recentLogs()
+            } catch {
+                self.dpfServiceErrorBanner = error.localizedDescription
+                self.dpfWizardStage = .stoppedByUser(
+                    "Durdurma komutu gönderildi ancak onay doğrulanamadı (\(error.localizedDescription)). Motor yüksek devirde kalmaya devam ederse aracın START/STOP butonuna 2 kez kısa basın (< 3 sn) ve 9 dakika bekleyin."
+                )
+                self.obdLogs = await activeSession.recentLogs()
+            }
+        }
+    }
+
+    func closeDPFServiceWizard() {
+        guard !dpfWizardStage.isLockedAgainstDismiss else { return }
+        guard dpfWizardTask != nil || isDPFServiceSheetPresented else { return }
+
+        let activeSession = session
+        let prevTask = dpfWizardTask
+        prevTask?.cancel()
+        dpfWizardTask = nil
+
+        if isDPFServiceSheetPresented {
+            isDPFServiceSheetPresented = false
+        }
+        isPreparingDPFSession = false
+        dpfServiceErrorBanner = nil
+        dpfWizardStage = .safetyChecklist
+        updateIdleTimer()
+
+        Task { [weak self] in
+            await prevTask?.value
+            if let activeSession {
+                await activeSession.endDPFServiceSession()
+            }
+            guard let self else { return }
+            if self.connectionState.isConnected && self.pollingTask == nil && !self.isAnyOnDemandScanActive {
+                self.startPollingLoop()
+            }
+            self.presentPendingTripSummaryIfNeeded()
+        }
+    }
+
+    func handleDPFServiceSheetDismissed() {
+        if dpfWizardTask != nil {
+            closeDPFServiceWizard()
+        } else {
+            updateIdleTimer()
+            presentPendingTripSummaryIfNeeded()
         }
     }
 

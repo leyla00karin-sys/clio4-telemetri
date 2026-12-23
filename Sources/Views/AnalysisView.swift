@@ -34,6 +34,11 @@ struct AnalysisView: View {
             }
         }
         .background(RSTheme.bgPrimary)
+        .sheet(isPresented: $store.isDPFServiceSheetPresented, onDismiss: {
+            store.handleDPFServiceSheetDismissed()
+        }) {
+            DPFServiceRegenSheet(store: store)
+        }
     }
 
     // MARK: - 1. Özet & Akıllı Uyarılar
@@ -119,6 +124,7 @@ struct AnalysisView: View {
     private var dpfSection: some View {
         let dpf = store.analysis.dpf
         let sootPct = (dpf.sootPercent ?? 0) / 100.0
+        let sootBarColor: Color = sootPct >= 0.78 ? RSTheme.warnOrange : (sootPct >= 0.60 ? RSTheme.rsYellow : RSTheme.okGreen)
         func rv(_ id: String) -> Double? { store.readings[id]?.value }
 
         return Group {
@@ -145,7 +151,7 @@ struct AnalysisView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Kurum Doluluğu (CSF)")
+                        Text("Kurum Doluluğu (CSF · 23 g Ölçeği)")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(RSTheme.textSecondary)
                         Spacer()
@@ -154,11 +160,16 @@ struct AnalysisView: View {
                             .foregroundColor(.white)
                     }
                     GeometryReader { geo in
+                        let regenMarkFrac = 18.0 / 23.0
                         ZStack(alignment: .leading) {
                             Capsule().fill(RSTheme.bgElevated)
                             Capsule()
-                                .fill(sootPct > 0.72 ? RSTheme.warnOrange : RSTheme.okGreen)
+                                .fill(sootBarColor)
                                 .frame(width: geo.size.width * min(1.0, max(0.0, sootPct)))
+                            Rectangle()
+                                .fill(Color.white.opacity(0.75))
+                                .frame(width: 2, height: 12)
+                                .offset(x: max(0.0, geo.size.width * regenMarkFrac - 1.0))
                         }
                     }
                     .frame(height: 10)
@@ -209,6 +220,37 @@ struct AnalysisView: View {
                         subtitle: rv("ecm_dpf_regen_fail_cnt").map { String(format: "İptal: %.0f", $0) }
                     )
                 }
+            }
+
+            RSCard {
+                SectionHeaderRow(
+                    title: "DPF SERVİS REJENERASYONU (CLIP SC017)",
+                    icon: "flame.fill",
+                    accent: RSTheme.warnOrange,
+                    trailingText: "EDC17C84 · 7E0"
+                )
+
+                Text("Yolda doğal rejenerasyonun tamamlanamadığı durumlar için Renault CLIP SC017 statik partikül filtresi temizleme sihirbazı. Ön-koşul doğrulaması, canlı sıcaklık/faz takibi ve Acil Durdur (VP267) içerir.")
+                    .font(.caption2)
+                    .foregroundColor(RSTheme.textSecondary)
+
+                Button {
+                    store.openDPFServiceWizard()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "flame.fill")
+                        Text(store.connectionState.isConnected
+                             ? "DPF Servis Rejenerasyonu Sihirbazını Aç"
+                             : "Servis Rejenerasyonu İçin Adaptöre Bağlanın")
+                            .font(.caption.weight(.bold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(store.connectionState.isConnected ? RSTheme.warnOrange : RSTheme.bgElevated)
+                    .foregroundColor(store.connectionState.isConnected ? .black : RSTheme.textMuted)
+                    .cornerRadius(10)
+                }
+                .disabled(!store.connectionState.isConnected || store.isScanningDTCs || store.isScanningExpertise || store.isScanningECUIdentities)
             }
 
             RSCard {

@@ -29,8 +29,8 @@ private final class MockBackoffTransport: OBDTransport {
 
 final class ClioTelemetryTests: XCTestCase {
     func testAllCatalogSensorsExistAndFormulasCompile() throws {
-        XCTAssertEqual(SensorCatalog.allSensors.count, 181)
-        XCTAssertEqual(SensorCatalog.pyrenCLIPSensors.count, 44)
+        XCTAssertEqual(SensorCatalog.allSensors.count, 185)
+        XCTAssertEqual(SensorCatalog.pyrenCLIPSensors.count, 48)
 
         let uniqueIDs = Set(SensorCatalog.allSensors.map(\.id))
         XCTAssertEqual(uniqueIDs.count, SensorCatalog.allSensors.count)
@@ -888,5 +888,85 @@ final class ClioTelemetryTests: XCTestCase {
         ])
         XCTAssertEqual(soot18.dpf.sootPercent ?? -1, (18.0 / 23.0) * 100.0, accuracy: 0.1)
         XCTAssertTrue(soot18.alerts.contains { $0.id == "dpf_soot_high" })
+    }
+
+    func testSC017BitMaskFormulasAndRoutineStatusParsing() throws {
+        // 1. Genel telemetri kilidi halen 0x10 / 0x14 / 0x2E / 0x31 komutlarını kesin olarak engellemeli
+        for forbidden in ["1003", "14FFFFFF", "2E242C0000", "3101020D", "31010203", "3102020D30"] {
+            XCTAssertFalse(ELM327Session.isAllowedCommand(forbidden), "Genel kilit \(forbidden) komutunu engellemeli")
+        }
+
+        // 2. 222166 (ET825 Güvenlik İzni) Bit 0 maskesi: üst bitler (0x85 / 0x84) dolu olsa bile yalnızca LSB okunmalı
+        let authSensor = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_ext_safety_auth"))
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(authSensor.equation, bytes: [0x85]), 1.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(authSensor.equation, bytes: [0x84]), 0.0, accuracy: 0.001)
+
+        // 3. 222434 (ET702 Statik Rejen Fazı) alt 3-bit maskesi: üst bitler (0xA2 / 0xE4) dolu olsa bile 0..5 doğru çözülmeli
+        let phaseSensor = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_dpf_static_phase"))
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(phaseSensor.equation, bytes: [0xA1]), 1.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(phaseSensor.equation, bytes: [0xA2]), 2.0, accuracy: 0.001)
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(phaseSensor.equation, bytes: [0xE4]), 4.0, accuracy: 0.001)
+
+        // 4. 222486 (PR1004 İlerleme %) ölçeği: 0x80 -> ~50.2%
+        let progSensor = try XCTUnwrap(SensorCatalog.sensor(id: "ecm_dpf_static_progress"))
+        XCTAssertEqual(try FormulaEvaluator.shared.evaluate(progSensor.equation, bytes: [0x80]), 50.2, accuracy: 0.1)
+
+        // 5. Bosch RoutineStatusRecord (5. byte alt nibble): 7101020D31 (Red) asla 7101020D30 (Kabul) ile karışmamalı
+        XCTAssertEqual(
+            DPFRoutineControlStatus.parse(responseBytes: [0x71, 0x01, 0x02, 0x0D, 0x31], expectedSubFunctions: [0x01, 0x03]),
+            .abortedOrDisabled
+        )
+        XCTAssertEqual(
+            DPFRoutineControlStatus.parse(responseBytes: [0x71, 0x01, 0x02, 0x0D, 0x30], expectedSubFunctions: [0x01, 0x03]),
+            .completed
+        )
+        XCTAssertEqual(
+            DPFRoutineControlStatus.parse(responseBytes: [0x71, 0x03, 0x02, 0x0D, 0x32], expectedSubFunctions: [0x01, 0x03]),
+            .running
+        )
+        XCTAssertEqual(
+            DPFRoutineControlStatus.parse(responseBytes: [0x71, 0x02, 0x04], expectedSubFunctions: [0x02, 0x03]),
+            .abortedOrDisabled
+        )
+
+        // 6. Bosch 22246D (Vxx_pft_asd_rgn) sonuç kodları: 0 = bekleniyor, 1 = başarılı, 2 = DPF sıcaklığı düşük
+        XCTAssertEqual(DPFStaticRegenResultCode(rawByteValue: 0), .waitingForStatus)
+        XCTAssertEqual(DPFStaticRegenResultCode(rawByteValue: 1), .success)
+        XCTAssertEqual(DPFStaticRegenResultCode(rawByteValue: 2), .dpfInletTempTooLow)
+    }
+
+    func testSC017SimulatedStaticDPFRegenLifecycleAndEmergencyStop() async throws {
+        let sim = SimulatedELM327Transport()
+        let session = ELM327Session(transport: sim)
+        try await session.initializeAdapter()
+
+        let info = try await session.prepareDPFServiceSession()
+        XCTAssertTrue(info.isCompatibleEDC17C84)
+        XCTAssertEqual(info.softwareLabel, "10SW024680")
+
+        let wizardGroups = SensorCatalog.pollGroups(for: ELM327Session.dpfServiceWizardSensorIDs)
+        let preReadingsList = await session.pollGroups(wizardGroups, multiDIDEnabled: true)
+        let preReadings = Dictionary(uniqueKeysWithValues: preReadingsList.map { ($0.sensorID, $0) })
+
+        let preFlight = DPFPreFlightReport.evaluate(
+            isECUCompatible: info.isCompatibleEDC17C84,
+            ecuSoftwareLabel: info.softwareLabel,
+            readings: preReadings
+        )
+        XCTAssertTrue(preFlight.allPassed, "Demo SC017 ön-koşulları geçmeli: \(preFlight.items)")
+
+        // Başlat (3101020D -> 7103020D32 -> 3103020D -> 7101020D30)
+        try await session.startStaticDPFRegeneration()
+
+        let activeList = await session.pollGroups(wizardGroups, multiDIDEnabled: true)
+        let activeReadings = Dictionary(uniqueKeysWithValues: activeList.map { ($0.sensorID, $0) })
+        let phase = DPFStaticRegenPhase(rawMaskedValue: activeReadings["ecm_dpf_static_phase"]?.value)
+        XCTAssertEqual(phase, .heating)
+        XCTAssertGreaterThan(activeReadings["ecm_rpm"]?.value ?? 0, 2400)
+
+        // KeepAlive (3E00) ve Acil Durdur (VP267 -> 3102020D30)
+        await session.sendDPFServiceKeepAlive()
+        try await session.stopStaticDPFRegeneration()
+        await session.endDPFServiceSession()
     }
 }

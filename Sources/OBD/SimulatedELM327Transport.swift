@@ -29,6 +29,13 @@ final class SimulatedELM327Transport: OBDTransport {
     private var scenarioStartTime = Date()
     private var sootMassInRegen: Double = 21.4
 
+    // SC017 Statik DPF Servis Rejenerasyonu Simülasyon Durumu (yalnızca 7E0)
+    private var isExtendedDiagSessionActive: Bool = false
+    private var staticRegenStartedAt: Date?
+    private var staticRegenStartPollCount: Int = 0
+    private var staticRegenStoppedByUser: Bool = false
+    private var staticRegenSootGrams: Double = 18.8
+
     func applyScenario(_ newScenario: DemoScenario) {
         if scenario != newScenario || newScenario == .dpfRegen {
             scenarioStartTime = Date()
@@ -77,6 +84,49 @@ final class SimulatedELM327Transport: OBDTransport {
         }
         if cmd == "07" {
             return "4700\r>"
+        }
+
+        // UDS 0x10 / 0x3E / 0x31 (CLIP SC017 Statik DPF Servis Rejenerasyonu Simülasyonu — yalnızca 7E0)
+        if currentHeader == "7E0" {
+            switch cmd {
+            case "1003":
+                isExtendedDiagSessionActive = true
+                if staticRegenStartedAt == nil && !staticRegenStoppedByUser {
+                    staticRegenSootGrams = 18.8
+                }
+                return "5003003201F4\r>"
+            case "1001":
+                isExtendedDiagSessionActive = false
+                staticRegenStartedAt = nil
+                staticRegenStartPollCount = 0
+                staticRegenStoppedByUser = false
+                return "5001003201F4\r>"
+            case "3E00":
+                return "7E00\r>"
+            case "3101020D":
+                guard isExtendedDiagSessionActive else {
+                    return "7F317F\r>"
+                }
+                staticRegenStartedAt = Date()
+                staticRegenStartPollCount = 0
+                staticRegenStoppedByUser = false
+                staticRegenSootGrams = max(8.5, staticRegenSootGrams)
+                return "7103020D32\r>"
+            case "3103020D":
+                staticRegenStartPollCount += 1
+                if staticRegenStartPollCount >= 1 {
+                    return "7101020D30\r>"
+                }
+                return "7103020D32\r>"
+            case "3102020D30", "3102020D":
+                staticRegenStartedAt = nil
+                staticRegenStoppedByUser = true
+                return "7102020D30\r>"
+            case "3103020D32":
+                return "7102020D30\r>"
+            default:
+                break
+            }
         }
 
         // UDS $22 Çoklu-DID birleştirilmiş istek simülasyonu (örn: 2220022003208E -> 62 2002 .. 2003 .. 208E ..)
@@ -131,25 +181,25 @@ final class SimulatedELM327Transport: OBDTransport {
         let t = elapsed()
 
         // Dinamik sürüş fiziği
-        let speed: Double
-        let gear: Int
-        let rpm: Double
-        let pedal: Double
+        var speed: Double
+        var gear: Int
+        var rpm: Double
+        var pedal: Double
         let boostAbs: Double
         let boostTarget: Double
         let rail: Double
         let railTarget: Double
-        let coolant: Double
+        var coolant: Double
         let oil: Double
-        let dpfTemp: Double
-        let dpfSoot: Double
-        let dpfDiff: Double
-        let regenAuth: UInt8
+        var dpfTemp: Double
+        var dpfSoot: Double
+        var dpfDiff: Double
+        var regenAuth: UInt8
         let noxMode: UInt8
         let soxMode: UInt8
-        let fanPct: Double
-        let fan1: UInt8
-        let fan2: UInt8
+        var fanPct: Double
+        var fan1: UInt8
+        var fan2: UInt8
         let reverseSw: UInt8
 
         switch scenario {
@@ -246,6 +296,90 @@ final class SimulatedELM327Transport: OBDTransport {
             reverseSw = 0
         }
 
+        // SC017 Statik DPF Servis Oturumu aktifken aracı güvenli park / atölye rejenerasyon fiziğine geçir
+        var staticPhaseCode: UInt8 = 0
+        var staticResultCode: UInt8 = 0
+        var staticProgressPct: Double = 0.0
+        var staticAltWatts: Double? = nil
+
+        if isExtendedDiagSessionActive {
+            speed = 0.0
+            gear = 0
+            pedal = 0.0
+            coolant = max(84.0, coolant)
+
+            if let started = staticRegenStartedAt {
+                let elapsedRegen = Date().timeIntervalSince(started)
+                if elapsedRegen < 5.0 {
+                    // 1. Isınma Fazı (0..5 sn)
+                    let frac = elapsedRegen / 5.0
+                    staticPhaseCode = 1
+                    staticResultCode = 0
+                    staticProgressPct = 5.0 + frac * 20.0
+                    rpm = 2480 + sin(t * 3.0) * 25
+                    dpfTemp = 320.0 + frac * 240.0
+                    dpfSoot = staticRegenSootGrams
+                    staticAltWatts = 1420.0
+                } else if elapsedRegen < 17.0 {
+                    // 2. Temizleme Fazı (5..17 sn)
+                    let frac = (elapsedRegen - 5.0) / 12.0
+                    staticPhaseCode = 2
+                    staticResultCode = 0
+                    staticProgressPct = 25.0 + frac * 63.0
+                    rpm = 2520 + sin(t * 3.2) * 20
+                    dpfTemp = 608.0 + sin(t * 1.1) * 14.0
+                    staticRegenSootGrams = max(1.8, 18.8 - frac * 17.0)
+                    dpfSoot = staticRegenSootGrams
+                    dpfDiff = 34.0 - frac * 18.0
+                    regenAuth = 1
+                    fanPct = 85
+                    fan1 = 1
+                    fan2 = 1
+                    staticAltWatts = 1650.0
+                } else if elapsedRegen < 23.0 {
+                    // 3. Soğutma Fazı (17..23 sn)
+                    let frac = (elapsedRegen - 17.0) / 6.0
+                    staticPhaseCode = 3
+                    staticResultCode = 0
+                    staticProgressPct = 88.0 + frac * 12.0
+                    rpm = 1350 - frac * 450.0
+                    dpfTemp = 580.0 - frac * 240.0
+                    dpfSoot = 1.8
+                    dpfDiff = 9.0
+                    fanPct = 70
+                    fan1 = 1
+                    staticAltWatts = 1280.0
+                } else {
+                    // 4. Başarıyla Tamamlandı (23+ sn)
+                    staticPhaseCode = 4
+                    staticResultCode = 1 // Bosch Vxx_pft_asd_rgn: 1 = success of regeneration
+                    staticProgressPct = 100.0
+                    rpm = 820
+                    dpfTemp = 265.0
+                    staticRegenSootGrams = 1.8
+                    dpfSoot = 1.8
+                    dpfDiff = 7.0
+                    staticAltWatts = 920.0
+                }
+            } else if staticRegenStoppedByUser {
+                staticPhaseCode = 5
+                staticResultCode = 0
+                staticProgressPct = 0.0
+                rpm = 820
+                dpfTemp = 285.0
+                dpfSoot = staticRegenSootGrams
+                staticAltWatts = 860.0
+            } else {
+                // Ön-koşul bekleme durumu (araç sabit, motor çalışıyor, kurum ~18.8 g)
+                staticPhaseCode = 0
+                staticResultCode = 0
+                staticProgressPct = 0.0
+                rpm = 820 + sin(t * 2.0) * 12
+                dpfSoot = staticRegenSootGrams
+                staticAltWatts = 960.0
+            }
+        }
+
         // MARK: - Header + PID Encoding
 
         switch (header, pid) {
@@ -316,7 +450,7 @@ final class SimulatedELM327Transport: OBDTransport {
             let altLoad = scenario == .parkingAndBattery ? (52 + sin(t * 0.6) * 28) : 44.0
             return encode22(pid, [u8(altLoad / 0.3921568627)])
         case ("7E0", "222057"):
-            let altW = scenario == .parkingAndBattery ? (950 + sin(t * 0.6) * 550) : 780.0
+            let altW = staticAltWatts ?? (scenario == .parkingAndBattery ? (950 + sin(t * 0.6) * 550) : 780.0)
             return encode22(pid, u16(altW / 10.0))
         case ("7E0", "2222AA"): return encode22(pid, u24(18420))
         // Pilot-1 ZFC (1-3-4-2 ateşleme sırası: FD06=Sil1, FD09=Sil2, FD07=Sil3, FD08=Sil4)
@@ -354,7 +488,18 @@ final class SimulatedELM327Transport: OBDTransport {
         case ("7E0", "2224A5"): return encode22(pid, u16(2.15 * 100.0))
         case ("7E0", "222432"): return encode22(pid, u16(((regenAuth == 1 ? 625.0 : 280.0) * 10.0) + 2730.0))
         case ("7E0", "222447"): return encode22(pid, u16((95.0 + (rpm / 4000.0) * 240.0) * 10.0))
-        case ("7E0", "22246D"): return encode22(pid, [regenAuth])
+        case ("7E0", "22246D"): return encode22(pid, [isExtendedDiagSessionActive ? staticResultCode : regenAuth])
+        case ("7E0", "222010"): return encode22(pid, [0x30]) // 0x30 = RUNNING (TOURNANT)
+        case ("7E0", "222166"):
+            // Bit 0 = güvenlik izni (üst bit 0x80 dolu gönderilerek bit maskesi sürekli doğrulanır)
+            let authBit: UInt8 = (speed < 0.5 && (scenario != .warningDemo || isExtendedDiagSessionActive)) ? 0x01 : 0x00
+            return encode22(pid, [0x80 | authBit])
+        case ("7E0", "222434"):
+            // Alt 3 bit = statik rejenerasyon fazı (üst bit 0xA0 dolu gönderilerek 3-bit maske doğrulanır)
+            return encode22(pid, [0xA0 | (staticPhaseCode & 0x07)])
+        case ("7E0", "222486"):
+            let rawPct = UInt8(clamping: Int((min(100.0, max(0.0, staticProgressPct)) / 0.392156863).rounded()))
+            return encode22(pid, [rawPct])
         case ("7E0", "222407"): return encode22(pid, u16((pedal > 55 || regenAuth == 1 ? 0.0 : 26.5) / 0.0488))
         case ("7E0", "222564"): return encode22(pid, u16((pedal > 55 || regenAuth == 1 ? 0.0 : 34.0) / 0.0488))
         case ("7E0", "2228C9"): return encode22(pid, u16((68.0 + 273.0) / 0.1))

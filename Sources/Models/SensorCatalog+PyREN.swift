@@ -1,12 +1,12 @@
 import Foundation
 
 extension SensorCatalog {
-    // MARK: - PyREN CLIP Doğrulanmış Sensör & Durum Paketi (44 Sensör — Clio IV Ph2 / X98)
+    // MARK: - PyREN CLIP Doğrulanmış Sensör & Durum Paketi (48 Sensör — Clio IV Ph2 / X98)
     // Kaynak: PyREN CLIP DB (TCOM_155.xml -> FG0111733, FG0311121, FG0411335, FG0211469, FG1811135, FG2011137)
     // Çıkarım ve doğrulama: scripts/extract_pyren_sensors.py
 
     static let pyrenCLIPSensors: [SensorDefinition] = [
-        // MARK: ECM — EDC17C84 (25 Sensör: DPF, EGR, Turbo, Yakıt, Kızdırma, Pedal, Ekspertiz)
+        // MARK: ECM — EDC17C84 (29 Sensör: DPF, SC017 Servis, EGR, Turbo, Yakıt, Kızdırma, Pedal, Ekspertiz)
 
         // DPF & Emisyon (7)
         SensorDefinition(
@@ -113,11 +113,75 @@ extension SensorCatalog {
             modeAndPID: "22246D",
             equation: "A",
             minValue: 0,
-            maxValue: 5,
+            maxValue: 9,
             unit: "",
             category: .dpf,
             pollTier: .medium,
             decimals: 0,
+            requiresFlowControl: false,
+            sourceTag: .pyrenCLIP
+        ),
+        SensorDefinition(
+            id: "ecm_engine_state",
+            name: "[ECM] Motor Çalışma Durumu (ET038)",
+            shortName: "Motor Drm",
+            ecu: .ecm,
+            modeAndPID: "222010",
+            equation: "A",
+            minValue: 0,
+            maxValue: 48,
+            unit: "",
+            category: .engine,
+            pollTier: .onDemand,
+            decimals: 0,
+            requiresFlowControl: false,
+            sourceTag: .pyrenCLIP
+        ),
+        SensorDefinition(
+            id: "ecm_ext_safety_auth",
+            name: "[ECM] Servis Rejen Güvenlik İzni (ET825)",
+            shortName: "Rejen İzin",
+            ecu: .ecm,
+            modeAndPID: "222166",
+            equation: "A-(INT(A/2)*2)",
+            minValue: 0,
+            maxValue: 1,
+            unit: "",
+            category: .dpf,
+            pollTier: .onDemand,
+            decimals: 0,
+            requiresFlowControl: false,
+            sourceTag: .pyrenCLIP
+        ),
+        SensorDefinition(
+            id: "ecm_dpf_static_phase",
+            name: "[ECM] Statik DPF Rejen Fazı (ET702)",
+            shortName: "Statik Faz",
+            ecu: .ecm,
+            modeAndPID: "222434",
+            equation: "A-(INT(A/8)*8)",
+            minValue: 0,
+            maxValue: 7,
+            unit: "",
+            category: .dpf,
+            pollTier: .onDemand,
+            decimals: 0,
+            requiresFlowControl: false,
+            sourceTag: .pyrenCLIP
+        ),
+        SensorDefinition(
+            id: "ecm_dpf_static_progress",
+            name: "[ECM] Servis DPF Rejen Seviyesi (PR1004)",
+            shortName: "Rejen %",
+            ecu: .ecm,
+            modeAndPID: "222486",
+            equation: "A*0.392156863",
+            minValue: 0,
+            maxValue: 100,
+            unit: "%",
+            category: .dpf,
+            pollTier: .onDemand,
+            decimals: 1,
             requiresFlowControl: false,
             sourceTag: .pyrenCLIP
         ),
