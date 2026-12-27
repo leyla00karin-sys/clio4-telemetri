@@ -1,0 +1,18 @@
+Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header,startDiagnostic,stopDiagnostic
+[ECM] Anlik Takili Vites,Vites,22208E,A-5,-1,6,,7E0,,
+[ECM] Anlik Yakit Tuketimi (Saatlik),Tuketim L/h,22F45E,((A*256)+B)*0.05,0,25,L/h,7E0,,
+[ECM] Yagdaki Kurum Orani (OWE),Yag Kurum,22340B,B*0.1,0,10,%,7E0,,
+[ECM] Hiz Sabitleyici Hedef Hiz,CC Hedef,222035,A,0,200,km/h,7E0,,
+[ECM] Elektrikli Wastegate Pozisyonu,Wastegate,2225C6,((A*256)+B)*0.0488,0,100,%,7E0,,
+[ECM] NOx Kapaninda Biriken NOx,NOx Kutle,2221E4,((A*256)+B)*0.001,0,10,g,7E0,,
+[ECM] Toplam NOx Temizleme Sayisi,NOx Sayac,2221F3,(A*256)+B,0,50000,,7E0,,
+[ECM] Son DPF Rejenden Beri NOx Purge,NOx/DPF,222132,(A*256)+B,0,500,,7E0,,
+[ECM] Canli DPF Rejenerasyon Yetkisi,DPF Rejen,222124,A,0,1,,7E0,,
+[ECM] Canli NOx Temizleme (Purge) Modu,NOx Mod,222121,A,0,1,,7E0,,
+[ECM] Canli SOx Kukurt Temizleme Modu,SOx Mod,222128,A,0,1,,7E0,,
+[Cluster] Gosterge Beyni Gercek KM,Cluster KM,220207,(A*65536)+(B*256)+C,0,500000,km,743,ATCRA763,ATCRA
+[Cluster] ABS/Dis Beyin KM Kaydi,Dis Beyin KM,222604,((A*16777216)+(B*65536)+(C*256)+D)/100,0,500000,km,743,ATCRA763,ATCRA
+[EMM] EMM Beyni KM Kaydi,EMM KM,228061,((A*65536)+(B*256)+C)/100,0,500000,km,74D,ATCRA76D,ATCRA
+[EMM] Son Mars Minimum Aku Voltaji,Mars Min V,2134,((AE*256)+AF)*0.001,6,13,V,74D,ATCRA76D\ATFCSH74D\ATFCSD300000\ATFCSM1,ATCRA\ATFCSM0
+[EMM] Uyku Modu Son Aku Voltaji,Uyku Aku V,2134,(((AC*256)+AD)*0.001)+11.5,11,14,V,74D,ATCRA76D\ATFCSH74D\ATFCSD300000\ATFCSM1,ATCRA\ATFCSM0
+[EMM] Alternator Mekanik Guc Tuketimi,Alt Guc W,2134,(AL*256)+AM,0,3500,W,74D,ATCRA76D\ATFCSH74D\ATFCSD300000\ATFCSM1,ATCRA\ATFCSM0

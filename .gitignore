@@ -6,3 +6,4 @@ DerivedData/
 *.xcarchive
 __pycache__/
 *.py[cod]
+_aktarim/

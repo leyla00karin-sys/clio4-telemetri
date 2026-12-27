@@ -1,0 +1,21 @@
+Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header,startDiagnostic,stopDiagnostic
+[ECM Kislik] Elektrikli Kalorifer (PTC) Gucu,PTC Watt,222191,((A*256)+B)*10,0,1200,W,7E0,,
+[ECM Kislik] Elektrikli Kalorifer (PTC) Kademesi,PTC Kademe,22218D,A-(INT(A/8)*8),0,3,,7E0,,
+[ECM] Yol Egim Yuzdesi (Yokus),Egim %,2225BD,A-50,-30,30,%,7E0,,
+[ECM] Radyator Fani Hiz Istegi,Fan %,222927,A*0.392157,0,100,%,7E0,,
+[ECM] Radyator Fani 1. Kademe,Fan 1,222018,A-(INT(A/2)*2),0,1,,7E0,,
+[ECM] Radyator Fani 2. Kademe (Yuksek),Fan 2,222019,A-(INT(A/2)*2),0,1,,7E0,,
+[ECM] EGR Su Sogutma Pompasi PWM,EGR Pompa,222935,A*0.392157,0,100,%,7E0,,
+[ECM Ekspertiz] Son Enjektor Degisim KM,Enj Deg KM,22209F,((A*256)+B)*16,0,500000,km,7E0,,
+[ECM Ekspertiz] Son Ariza Silmeden Beri Calisma Suresi,DTC Saat,22F44E,((A*256)+B)/60,0,1092,saat,7E0,,
+[ECM Ekspertiz] DPF Rejen Araligi (Son Dongu),DPF Ara 1,22255A,(S*256)+T,0,2000,km,7E0,,
+[ECM Ekspertiz] DPF Rejen Araligi (2 Onceki),DPF Ara 2,22255A,(Q*256)+R,0,2000,km,7E0,,
+[ECM Ekspertiz] DPF Rejen Araligi (9 Onceki),DPF Ara 10,22255A,(A*256)+B,0,2000,km,7E0,,
+[ABS Ekspertiz] ABS Beyni Ic Kilometre Sayaci,ABS KM,224B06,(((A-(INT(A/16)*16))*16777216)+(B*65536)+(C*256)+D)*0.01,0,500000,km,740,ATCRA760,ATCRA
+[HFM Guvenlik] Aracta Tanimli Kart/Anahtar Sayisi,Kart Sayisi,2174,C-(INT(C/8)*8),0,4,adet,799,ATCRA7B9\ATFCSH799\ATFCSD300000\ATFCSM1,ATCRA\ATFCSM0
+[BCM Guvenlik] 1. Kumanda Tus Basma Sayaci,Kumanda 1,2134,(A*256)+B,0,65535,,745,ATCRA765\ATFCSH745\ATFCSD300000\ATFCSM1,ATCRA\ATFCSM0
+[BCM Guvenlik] 2. Kumanda Tus Basma Sayaci,Kumanda 2,2134,(C*256)+D,0,65535,,745,ATCRA765\ATFCSH745\ATFCSD300000\ATFCSM1,ATCRA\ATFCSM0
+[BCM] TPMS Pil Zayif Uyarisi (Lastik 1),TPMS Pil 1,228009,A,0,1,,745,ATCRA765,ATCRA
+[Airbag Ekspertiz] Beyin Kaza Kaydi Bayragi,Kaza Kaydi,22A002,(INT(A/32))-(INT(A/64)*2),0,1,,752,ATCRA772\ATFCSH752\ATFCSD300000\ATFCSM1,ATCRA\ATFCSM0
+[MediaNav] Bagli GPS Uydu Sayisi,GPS Uydu,227701,A-(INT(A/16)*16),0,15,adet,712,ATCRA732,ATCRA
+[MediaNav] FM Radyo Anten Cekim Gucu,FM Sinyal,222901,D,0,100,dBuV,712,ATCRA732\ATFCSH712\ATFCSD300000\ATFCSM1,ATCRA\ATFCSM0

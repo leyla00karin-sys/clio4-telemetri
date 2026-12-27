@@ -1,0 +1,61 @@
+Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header,startDiagnostic,stopDiagnostic
+[Cluster] Depodaki Yakit (Hesaplanan L2),Yakit L2,222203,((A*256)+B)/100,0,50,L,743,ATCRA763,ATCRA
+[Cluster] Depodaki Yakit (Filtreli L1),Yakit L1,222202,((A*256)+B)/100,0,50,L,743,ATCRA763,ATCRA
+[Cluster] Depodaki Yakit (Ham Samandira L0),Yakit L0,222201,((A*256)+B)/100,0,50,L,743,ATCRA763,ATCRA
+[Cluster] Yakit Samandira Direnci,Samandira,222005,(A*256)+B,0,500,Ohm,743,ATCRA763,ATCRA
+[Cluster] Yol Bilgisayari Harcanan Yakit,Trip Yakit,222102,((A*256)+B)*0.05,0,50,L,743,ATCRA763,ATCRA
+[Cluster] Yol Bilgisayari Mesafesi,Trip KM,222101,(A*256)+B,0,10000,km,743,ATCRA763,ATCRA
+[Cluster] Yol Bilgisayari Surus Suresi,Trip dk,222104,((A*65536)+(B*256)+C)/60,0,1000,dk,743,ATCRA763,ATCRA
+[Cluster] Dis Ortam Sicakligi,Dis Sicaklik,22200C,D-40,-30,60,°C,743,ATCRA763,ATCRA
+[Cluster] Gosterge Aku Voltaji,Cluster V,222006,((A*256)+B)/1000,10,16,V,743,ATCRA763,ATCRA
+[Cluster] El Freni Durumu,El Freni,222001,A,0,3,,743,ATCRA763,ATCRA
+[BCM] Lastik Basinci 1 (TPMS),Lastik 1,228010,((A*256)+B)*0.0075,0,3.5,bar,745,ATCRA765,ATCRA
+[BCM] Lastik Basinci 2 (TPMS),Lastik 2,228017,((A*256)+B)*0.0075,0,3.5,bar,745,ATCRA765,ATCRA
+[BCM] Lastik Basinci 3 (TPMS),Lastik 3,228024,((A*256)+B)*0.0075,0,3.5,bar,745,ATCRA765,ATCRA
+[BCM] Lastik Basinci 4 (TPMS),Lastik 4,228031,((A*256)+B)*0.0075,0,3.5,bar,745,ATCRA765,ATCRA
+[BCM] Lastik Sicakligi 1 (TPMS),L1 Sicaklik,228011,A-30,-20,90,°C,745,ATCRA765,ATCRA
+[BCM] Lastik Sicakligi 2 (TPMS),L2 Sicaklik,228018,A-30,-20,90,°C,745,ATCRA765,ATCRA
+[BCM] Lastik Sicakligi 3 (TPMS),L3 Sicaklik,228025,A-30,-20,90,°C,745,ATCRA765,ATCRA
+[BCM] Lastik Sicakligi 4 (TPMS),L4 Sicaklik,228032,A-30,-20,90,°C,745,ATCRA765,ATCRA
+[BCM] Aku Voltaji,BCM V,228000,((A*256)+B)/100,10,16,V,745,ATCRA765,ATCRA
+[BCM] Aku Sicakligi,BCM Aku C,224039,A-40,-30,80,°C,745,ATCRA765,ATCRA
+[EMM] Aku Sarj Durumu (SOC),Aku SOC,228050,(A*0.5)+69,60,100,%,74D,ATCRA76D,ATCRA
+[EMM] Aku Sarj/Desarj Akimi,Aku Amper,2134,(((X*256)+Y)*0.01)-200,-100,100,A,74D,ATCRA76D\ATFCSH74D\ATFCSD300000\ATFCSM1,ATCRA
+[EMM] Aku Voltaji,EMM V,228049,((A*256)+B)*0.0625,10,16,V,74D,ATCRA76D,ATCRA
+[EMM] Alternator Yuku,Alt Yuk,228057,((A*256)+B)*0.39063,0,100,%,74D,ATCRA76D,ATCRA
+[EMM] Tahmini Aku Sicakligi,EMM Aku C,228042,((A*256)+B)-32768,-30,80,°C,74D,ATCRA76D,ATCRA
+[EMM] Toplam Motor Mars Sayisi,Toplam Mars,228002,(A*16777216)+(B*65536)+(C*256)+D,0,500000,,74D,ATCRA76D,ATCRA
+[EMM] Normal Mars Sayisi,Normal Mars,228069,(A*16777216)+(B*65536)+(C*256)+D,0,300000,,74D,ATCRA76D,ATCRA
+[EMM] Start&Stop Otomatik Mars Sayisi,S&S Mars,228063,(A*16777216)+(B*65536)+(C*256)+D,0,300000,,74D,ATCRA76D,ATCRA
+[EMM] Start&Stop Anlik Durumu,S&S Durum,228001,A,0,10,,74D,ATCRA76D,ATCRA
+[EMM] Debriyaj Ust Musur (Min),Debriyaj Ust,228012,A,0,3,,74D,ATCRA76D,ATCRA
+[EMM] Debriyaj Alt Musur (Max),Debriyaj Alt,228013,A,0,3,,74D,ATCRA76D,ATCRA
+[EMM] Bos Vites Musuru,Bos Vites,228014,A,0,3,,74D,ATCRA76D,ATCRA
+[EMM] Geri Vites Musuru,Geri Vites,228015,A,0,3,,74D,ATCRA76D,ATCRA
+[ABS] Fren Hidrolik Basinci,Fren Bar,224B0E,A,0,150,bar,740,ATCRA760,ATCRA
+[ABS] Direksiyon Acisi,Direksiyon,220100,(((A*256)+B)*0.1)-3276.7,-540,540,°,740,ATCRA760,ATCRA
+[ABS] Yanal Ivme (Viraj G),Viraj G,224B0B,(A*0.02)-2.54,-1.5,1.5,g,740,ATCRA760,ATCRA
+[ABS] Boylamasina Ivme (Hizlanma/Fren),Ivme,224B07,(A*0.1)-12.7,-10,10,m/s²,740,ATCRA760,ATCRA
+[ABS] Savrulma Hizi (Yaw Rate),Yaw,224B0C,(((A*256)+B)*0.2)-6553.4,-100,100,°/s,740,ATCRA760,ATCRA
+[ABS] Tekerlek Hizi On Sol (FL),Hiz FL,224B00,((A*256)+B)*0.01,0,220,km/h,740,ATCRA760,ATCRA
+[ABS] Tekerlek Hizi On Sag (FR),Hiz FR,224B01,((A*256)+B)*0.01,0,220,km/h,740,ATCRA760,ATCRA
+[ABS] Tekerlek Hizi Arka Sol (RL),Hiz RL,224B02,((A*256)+B)*0.01,0,220,km/h,740,ATCRA760,ATCRA
+[ABS] Tekerlek Hizi Arka Sag (RR),Hiz RR,224B03,((A*256)+B)*0.01,0,220,km/h,740,ATCRA760,ATCRA
+[EPS] Direksiyon Torku,EPS Tork,220112,((SIGNED(A)*256)+B)/10,-15,15,Nm,742,ATCRA762,ATCRA
+[EPS] Direksiyon Beyin Sicakligi,EPS Sicaklik,22012E,SIGNED(A)*2,-20,120,°C,742,ATCRA762,ATCRA
+[EPS] Direksiyon Besleme Voltaji,EPS V,22012F,((A*256)+B)/256,10,16,V,742,ATCRA762,ATCRA
+[Park] Arka En Yakin Engel Mesafesi,Park Arka,222035,A,0,255,cm,74E,ATCRA76E,ATCRA
+[Park] Arka Sol Dis Sensor,Park SD,222037,A,0,255,cm,74E,ATCRA76E\ATFCSH74E\ATFCSD300000\ATFCSM1,ATCRA
+[Park] Arka Sol Ic Sensor,Park SI,222037,D,0,255,cm,74E,ATCRA76E\ATFCSH74E\ATFCSD300000\ATFCSM1,ATCRA
+[Park] Arka Sag Ic Sensor,Park SgI,222037,G,0,255,cm,74E,ATCRA76E\ATFCSH74E\ATFCSD300000\ATFCSM1,ATCRA
+[Park] Arka Sag Dis Sensor,Park SgD,222037,J,0,255,cm,74E,ATCRA76E\ATFCSH74E\ATFCSD300000\ATFCSM1,ATCRA
+[Klima Manuel] Evaporator Petek Sicakligi,Klima Petek,2121,(A*0.4)-40,-10,40,°C,744,ATCRA764\ATFCSH744\ATFCSD300000\ATFCSM1,ATCRA
+[Klima Manuel] Klima Kompresor Gucu,Klima W,2143,A*50,0,5000,W,744,ATCRA764\ATFCSH744\ATFCSD300000\ATFCSM1,ATCRA
+[ECM Bonus] Enjektor ZFC Duzeltme Sil.1,ZFC Sil1,22FE4C,((SIGNED(A)*256)+B)*0.4,-100,100,us,7E0,,
+[ECM Bonus] Enjektor ZFC Duzeltme Sil.2,ZFC Sil2,22FE4D,((SIGNED(A)*256)+B)*0.4,-100,100,us,7E0,,
+[ECM Bonus] Enjektor ZFC Duzeltme Sil.3,ZFC Sil3,22FE4E,((SIGNED(A)*256)+B)*0.4,-100,100,us,7E0,,
+[ECM Bonus] Enjektor ZFC Duzeltme Sil.4,ZFC Sil4,22FE4F,((SIGNED(A)*256)+B)*0.4,-100,100,us,7E0,,
+[ECM Bonus] Rejen Sirasinda Kalan Kurum,Rejen Kurum,22242E,((A*256)+B)/100,0,50,g,7E0,,
+[ECM Bonus] Kizdirma Bujisi Isitma PWM,Kizdirma %,222052,A*0.392157,0,100,%,7E0,,
+[ECM Bonus] Tahmini Aku Sicakligi,ECM Aku C,2228E8,(((A*256)+B)*0.1)-273,-30,80,°C,7E0,,
+[MediaNav] Besleme Voltaji,MediaNav V,226501,(A*0.5)+5,10,16,V,712,ATCRA732,ATCRA
